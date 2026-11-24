@@ -177,6 +177,38 @@ Conclusion: **14.1 t/s wire (15.3 engine timing) is the correct 64k ceiling
 here.** 15 t/s needs an M1-correct erisinky kernel path or a Strata pack below
 ~9 GiB.
 
+### erisinky M1 fork (2026-11-24)
+
+`Eriskii/erisinky` is a from-scratch Rust+Metal Inkling engine whose M5 numbers
+are 1.9× llama.cpp decode. Ported to this M1 Pro:
+
+* **Metal's max single buffer is 8.85 GiB**, below the 16.3 GiB Q4_K_M file.
+  The first split at a tensor boundary was not page-aligned and mapped the
+  second buffer as zeros; a 16 KiB-aligned split plus a 64 KiB overlap reads
+  correctly (`patches/erisinky-m1.patch`).
+* **Non-resident file pages read as zeros** on this M1: any tensor beyond the
+  resident set returns zero, so a 16.3 GiB model cannot work on 16 GB even when
+  split. The model must fit in RAM and be warmed.
+* Built an **8.3 GB Q2_K/Q2_0 model** (`scripts/quantize_inkling_m1.sh`):
+  Q2_K gate-up, Q2_0 down, Q4_K/Q6_K dense. Added Q2_K (type 10) and Q2_0
+  (type 42) decode/prefill kernels to the fork. The custom model is coherent
+  in llama.cpp.
+* **Prefill is correct on M1**: `inkling check` on the Q2_K model with
+  `INK_PF=1` gives pos 0 argmax 220 (" Paris") at KL 0.0917 vs llama.cpp.
+* **Decode is still wrong on M1**: the same check without prefill gives pos 0
+  argmax 149917 (not 220); after two tokens the logits are exactly zero.
+  Forcing the fp16 `hgemm` path, the batch `k_mix_b`, or a single attention
+  split does not fix it. The decode kernels (`k_attn`/`k_mix`/state path) need
+  the M1 layout work; prefill kernels are the oracle.
+* As a workaround, `INK_PREFILL_DECODE=1` generates by re-running the prefill
+  path one token at a time. It is **correct** (" Paris.\n\nMeaning: The
+  capital of France is Paris.") but only **6.6 t/s** at n=16, because the
+  batch GEMM path is inefficient at t=1. Not 15.
+
+So the fork currently proves correctness but not the target: **6.6 t/s
+(prefill-per-token) or llama.cpp's 14.1 t/s**. The remaining work is the decode
+attention/mix layout, not the quant kernels.
+
 ### Fleet shape: 4 × 16k (IQ2_XXS, q8 KV, ub512, `FLEET=1`)
 
 This is the highest aggregate shape measured, not the default. It is here
