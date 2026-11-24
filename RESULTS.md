@@ -195,19 +195,32 @@ are 1.9× llama.cpp decode. Ported to this M1 Pro:
   in llama.cpp.
 * **Prefill is correct on M1**: `inkling check` on the Q2_K model with
   `INK_PF=1` gives pos 0 argmax 220 (" Paris") at KL 0.0917 vs llama.cpp.
-* **Decode is still wrong on M1**: the same check without prefill gives pos 0
-  argmax 149917 (not 220); after two tokens the logits are exactly zero.
-  Forcing the fp16 `hgemm` path, the batch `k_mix_b`, or a single attention
-  split does not fix it. The decode kernels (`k_attn`/`k_mix`/state path) need
-  the M1 layout work; prefill kernels are the oracle.
-* As a workaround, `INK_PREFILL_DECODE=1` generates by re-running the prefill
-  path one token at a time. It is **correct** (" Paris.\n\nMeaning: The
-  capital of France is Paris.") but only **6.6 t/s** at n=16, because the
-  batch GEMM path is inefficient at t=1. Not 15.
+* **Decode is nondeterministic on M1.** With `INK_SEP_TOPK=1` the standalone
+  top-k fixes pos 0 (argmax 220, KL 0.18-0.37 depending on run); the fused
+  top-k in `k_mv` was one real bug. Past pos 0 the decode logits vary run to
+  run and eventually go to zero/NaN. Ruled out: serial Metal dispatch, zeroed
+  activations, zeroed atomic counters, fused/separate attention combine,
+  a resident 8.2 GiB Metal weight buffer, fixed expert selection, and separate
+  top-k. The remaining suspect is `k_attn`'s split/merge path; prefill
+  attention (`k_attn_b`) is the oracle and is deterministic.
+* **Hybrid that works**: prefill attention (correct) + decode MoE (verified) +
+  matvec dense. `INK_PREFILL_DECODE=1 INK_MV_G1=1 INK_DECODE_MOE=1` produces
+  correct text and **17.31 t/s at short context (n=16)**. It falls with depth:
+  **11.88 t/s at 5.6k** and **3.44 t/s at 32k**, because the prefill attention
+  t=1 path scales with keys. A templated **AQT=1** attention
+  (`INK_ATTN1=1`) was slower still (8.45 t/s at 5.6k): the key loop, not the
+  padded query rows, dominates.
+* The decode path's remaining problem is a real nondeterministic race in
+  `k_attn`/its merge: repeated `check` runs on the same input give different
+  logits (argmax 220 vs 149917) and sometimes NaN/zero, even with serial Metal
+  dispatch, zeroed activations, zeroed atomic counters, a resident 8.2 GiB
+  Metal weight copy, fixed expert selection and separate top-k. Prefill
+  attention is deterministic and exact.
+* A correct single-query decode attention over the KV ring (rather than
+  re-running the query-tiled prefill kernel) is the remaining work.
 
-So the fork currently proves correctness but not the target: **6.6 t/s
-(prefill-per-token) or llama.cpp's 14.1 t/s**. The remaining work is the decode
-attention/mix layout, not the quant kernels.
+So the fork proves the pipeline and **17.3 t/s short-context**, but **15 t/s at
+64k is still not met**; llama.cpp remains 14.1 t/s at 64k.
 
 ### Fleet shape: 4 × 16k (IQ2_XXS, q8 KV, ub512, `FLEET=1`)
 
