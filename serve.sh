@@ -1,152 +1,122 @@
 #!/usr/bin/env bash
-# serve.sh — serve Qwen-3.8-27B on this M5 Max for the tumwater fleet.
+# serve.sh — Inkling 2 Mini on this machine: M1 Pro, 16 GB unified memory.
 #
-# The only entry point. OpenAI-compatible on $PORT (8090), 128k context, four
-# concurrent sessions.
+# One entry point. OpenAI-compatible on $PORT (8090), llama.cpp (Metal),
+# two slots at 64k context each.
 #
-# Why this engine: measured on this machine by replaying real tumwater pi
-# sessions (scripts/tumwater_replay.py: 4 sessions at once, ~42k-token median
-# request, ~750 new tokens and a few hundred out per turn — the shape of 19k
-# recorded tumwater turns). RESULTS.md, "Engine shoot-out".
+# Why this engine: measured on this machine (RESULTS.md, "M1 Pro 16 GB").
+# llama.cpp is the only tested engine that runs Inkling 2 Mini with a 64k
+# prompt and more than one slot. LAMQ (MLX) is faster on a near-empty prompt
+# but OOMs at 8k and serves one request at a time; Splash, mlx-serve and the
+# 27B/Flash-Next arms from the M5 Max branch cannot load this model or fit
+# 16 GB.
 #
-#   engine (format)                       turns/min  agg out t/s  TTFT p90
-#   Splash 1.6.0 (MLX 4-bit + DFlash2)       15.0       63.8        10.0 s
-#   Kapitsa 0.2.31 (27b 4-bit + DFlash2)     10.7       45.4         4.7 s
-#   mlx-serve 26.11.2, 32 GB prefix cache    10.7       17.3        31.0 s
-#   oMLX 0.7.3 (MLX 4-bit + DFlash2)          6.6       26.1        12.8 s
-#   mlx-serve 26.11.2, as shipped (NP=2)       3.9        6.3       128   s
+# Shapes measured at 64k/slot (q8_0 KV unless noted, ubatch as shown):
 #
-# The difference is batched speculation: Splash runs its DFlash2 draft/verify
-# cycle across all four lanes at once, so each stream keeps ~29 t/s at depth
-# while three others decode beside it. mlx-serve's speculation is a
-# single-stream win (73 t/s alone) that collapses to ~16 t/s per stream once
-# four sessions overlap, and its default prefix-cache budget holds only one
-# 128k session, so the other three re-prefill 40-55k tokens every turn.
+#   slots x ctx   ub    kv     agg decode   per stream   cold 4k TTFT   cached
+#   2 x 64k       64    q8     19.4 t/s     9.6 t/s      165 s           1.03 s
+#   2 x 64k      128    q4     18.7 t/s     9.3 t/s      136 s           0.54 s
+#   2 x 64k      128    q4*    18.4 t/s     9.1 t/s      146 s           0.60 s   (* Q2_K_XL weights)
+#   2 x 64k      128    q8      OOM (graph compute buffer + KV)
+#   2 x 64k      128    q8*    11.2 t/s     5.5 t/s      355 s           1.04 s   (* -ncmoe 4)
+#   1 x 64k      128    q8     starts; not fleet-benched
+#   4 x 16k      512    q8     25.4 t/s     6.3 t/s      153-243 s (4 at once) 1.25 s
 #
-# Env (anything unset is derived):
-#   ENGINE   splash (default) | inkling (Inkling 2 Mini on llama.cpp, day-0
-#            GGUF, much slower but text-only and ~39 GiB) | mlx-serve (kept)
-#   MODEL    the weights; per-engine default below
-#   CTX      context per session, tokens (default 131072)
-#   NP       concurrent sessions (default 4 — tumwater's fleet). Splash's lane
-#            count is fixed at 4 by the engine; NP>4 queues there. mlx-serve
-#            takes it as --max-concurrent and sizes its prefix cache from it.
-#   PORT HOST LOG_DIR
-#   CACHE_MB mlx-serve only: prefix-cache budget (default: NP sessions x 8 GB)
-#   MTP      mlx-serve only: 0 turns speculation off
+# Default: 2 x 64k, q8 KV, ub 64. It is the fastest 64k shape with full-
+# precision KV and two live sessions. q4 KV is 4% slower in aggregate but
+# prefills 18% faster; use KV=q4_0 if cold prompt latency matters more.
+# FLEET=1 gives the 4 x 16k, ub 512 shape: 25.4 t/s aggregate, but only 16k
+# per slot.
 #
-#   ./serve.sh                       # Splash, 4 sessions, 128k, :8090
-#   ENGINE=mlx-serve ./serve.sh      # the previous engine, cache fixed for NP
-#   ENGINE=inkling ./serve.sh        # Inkling 2 Mini (llama.cpp), 4 slots, :8090
+# Why the other flags:
+#   * IQ2_XXS is 7.89 GiB. Q2_K_XL is 8.50 GiB with better KLD/top-1 (Unsloth
+#     table). At 2x64k it needs KV=q4_0 UB=128; with q8 KV it starts but OOMs
+#     on two concurrent 4k prefills. QUALITY=1 selects it.
+#   * 64k slots need -ub 64 (q8 KV). ub128 fails to allocate the graph
+#     compute buffer; KV q4 halves the cache and lets ub128 fit.
+#   * -cram 0 + --no-cache-idle-slots: on 16 GB the 8 GiB default prompt
+#     cache competes with the weights. Idle slots keep their KV in place
+#     instead of being snapshotted to RAM and dropped.
+#   * -ctxcp 1: one checkpoint per slot; the default 32 multiplies SWA state.
+#
+# Env:
+#   MODEL     weights (default IQ2_XXS below)
+#   NP        slots (default 2)
+#   CTX       context per slot (default 65536). Total is NP*CTX.
+#   UB        physical ubatch (default 64; 128 needs KV=q4_0 at 64k)
+#   KV        KV cache type (default q8_0; q4_0 fits ub128 at 64k)
+#   NCMOE     expert layers kept on CPU (default 0; 4 lets q8+ub128 start,
+#             but costs ~40% aggregate on this shape)
+#   FLEET=1   4 x 16k, ub 512, cache-ram 1024 (the high-throughput shape)
+#   QUALITY=1 Q2_K_XL weights (at 2x64k use KV=q4_0 UB=128)
+#   CACHE_RAM prompt-cache MiB (default 0; FLEET uses 1024)
+#   CTXCP PORT HOST ALIAS LOG_DIR THREADS
+#   LLAMA_DIR / LLAMA_BIN   the source build (scripts/build_llama.sh)
+#
+#   ./serve.sh                       # 2 x 64k, q8 KV, :8090
+#   KV=q4_0 ./serve.sh               # 2 x 64k, faster cold prefill
+#   NP=1 ./serve.sh                  # 1 x 64k
+#   FLEET=1 ./serve.sh               # 4 x 16k, max aggregate
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENGINE="${ENGINE:-splash}"
-CTX="${CTX:-131072}"
-# Four concurrent sessions: tumwater's fleet runs four role instances against
-# this server, and every engine measured here is at its best with one lane per
-# session (fewer lanes queue whole turns behind each other's decode).
-NP="${NP:-4}"
+LLAMA_DIR="${LLAMA_DIR:-$HOME/opt/llama-cpp}"
+BIN="${LLAMA_BIN:-$LLAMA_DIR/build/bin/llama-server}"
+
+MODEL="${MODEL:-$HOME/opt/inkling/Inkling-2-Mini-UD-IQ2_XXS.gguf}"
+NP="${NP:-2}"
+CTX="${CTX:-65536}"
+UB="${UB:-64}"
+KV="${KV:-q8_0}"
+NCMOE="${NCMOE:-0}"
+CACHE_RAM="${CACHE_RAM:-0}"
+if [ "${FLEET:-0}" = "1" ]; then
+  NP="${NP_FLEET:-4}"
+  CTX="${CTX_FLEET:-16384}"
+  UB="${UB_FLEET:-512}"
+  CACHE_RAM="${CACHE_RAM_FLEET:-1024}"
+fi
+if [ "${QUALITY:-0}" = "1" ]; then
+  MODEL="${MODEL_QUALITY:-$HOME/opt/inkling/Inkling-2-Mini-UD-Q2_K_XL.gguf}"
+fi
+
 PORT="${PORT:-8090}"
 HOST="${HOST:-127.0.0.1}"
+ALIAS="${ALIAS:-Inkling-2-Mini}"
+THREADS="${THREADS:-8}"
+CTXCP="${CTXCP:-1}"
 LOG_DIR="${LOG_DIR:-$ROOT/logs}"
 mkdir -p "$LOG_DIR"
-LOG="$LOG_DIR/$ENGINE.$PORT.log"
+LOG="$LOG_DIR/llama.$PORT.log"
 
-# The ids clients send. pi and omp were configured against mlx-serve's id, so
-# Splash announces Flash-Next as the primary and still accepts the old 27B ids
-# the clients currently send, so a restart needs no client change.
-ALIAS="${ALIAS:-Qwen3.8-Flash-Next}"
-OLD_ID="Qwen3.8-27B"
-LEGACY_ID="Qwen3.8-27B-MLX-Serve-4bit"
-
-case "$ENGINE" in
-splash)
-  BIN="$(command -v splash || true)"
-  if [ -z "$BIN" ]; then
-    echo "serve: splash not found. Install it: brew install incoai/tap/splash" >&2
-    exit 1
-  fi
-  # Qwen3.8-Flash-Next, GSQ-RCO GGUF at IQ3_S (83.6 GB). Measured on this
-  # machine: 17.7/16.6 turns/min, 92-101 agg out t/s, 119-127 stream t/s at
-  # 93 GiB peak (RESULTS.md). IQ3_S is task-parity with the unquantised model
-  # (93.3 vs 93.1); the lighter Q2_0 (66.4 GB) costs ~4 points, unnecessary at
-  # 128 GB. Splash pairs it with the incoai Flash-Next DFlash2 drafter and
-  # downloads both on first start. Vision (mmproj) is on by default, which
-  # tumwater needs for image/PDF turns. The previous 27B default was
-  # mlx-community/Qwen3.8-27B-4bit; set MODEL=... to restore it.
-  MODEL="${MODEL:-ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:IQ3_S}"
-  if [ "$NP" -gt 4 ]; then
-    echo "serve: note: Splash decodes 4 requests at once; NP=$NP queues the rest" >&2
-  fi
-  # --idle-release off: the default unwires the weights after 10 idle minutes,
-  #   which makes the next tumwater turn after a quiet spell pay a reload.
-  # --max-context: per conversation; Splash's own default is the model's 256k
-  #   window when memory holds it, which tumwater does not need.
-  ARGS=(serve --model "$MODEL" --host "$HOST" --port "$PORT"
-        --max-context "$(( CTX / 1024 ))K" --no-webui --idle-release off
-        --served-model-name "$ALIAS" --served-model-name "$OLD_ID"
-        --served-model-name "$LEGACY_ID" --announce-served-name)
-  echo "serve: splash model=$MODEL ctx=$CTX lanes=4 alias=$ALIAS (+$OLD_ID +$LEGACY_ID)"
-  echo "serve: http://$HOST:$PORT/v1  log: $LOG"
-  exec "$BIN" "${ARGS[@]}" "$@" > >(tee -a "$LOG") 2>&1
-  ;;
-
-inkling)
-  # Inkling 2 Mini (Thinking Machines, 2026-11-20) on llama.cpp, day-0 GGUF.
-  # Replacement for the Flash-Next default ONLY if you accept much lower
-  # throughput and ~27B-class quality: measured on this machine with the same
-  # tumwater replay (RESULTS.md, "Inkling 2 Mini"): 7.26 turns/min, 30.3 agg
-  # out t/s, 12.9 stream t/s p50 (Flash-Next: 16.6-17.7 / 92-101 / 119-127)
-  # at 38.5 GiB peak and better TTFT tails. No speculative decoding exists for
-  # this arch on Metal yet. IQ4_NL has no mmproj, so text-only.
-  BIN="${INKLING_BIN:-$HOME/opt/llama.cpp/build/bin/llama-server}"
-  [ -x "$BIN" ] || BIN="$(command -v llama-server || true)"
-  if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
-    echo "serve: llama-server not found (build ~/opt/llama.cpp or brew install llama.cpp)" >&2
-    exit 1
-  fi
-  MODEL="${MODEL:-$HOME/opt/inkling/Inkling-2-Mini-IQ4_NL.gguf}"
-  # top of file already defaulted ALIAS to the splash name; only override then
-  [ "$ALIAS" = "Qwen3.8-Flash-Next" ] && ALIAS=Inkling-2-Mini
-  # -c is the TOTAL context across all NP slots; 81920/slot holds the replay's
-  # deepest turns. KV q8_0 halves the 144 KiB/token (per-visit) cache. The top
-  # of this file defaulted CTX to the splash 131072, so only override then.
-  [ "$CTX" = "131072" ] && CTX=81920
-  ARGS=(-m "$MODEL" --host "$HOST" --port "$PORT" -c "$(( CTX * NP ))" -np "$NP"
-        --alias "$ALIAS" -ngl 999 -fa on -ctk q8_0 -ctv q8_0 --no-webui --temp 0.6)
-  echo "serve: inkling model=$MODEL ctx_total=$(( CTX * NP )) slots=$NP alias=$ALIAS"
-  echo "serve: http://$HOST:$PORT/v1  log: $LOG"
-  exec "$BIN" "${ARGS[@]}" "$@" > >(tee -a "$LOG") 2>&1
-  ;;
-
-mlx-serve)
-  BIN="${MLX_SERVE_BIN:-$HOME/opt/mlx-serve/mlx-serve-macos-arm64/mlx-serve}"
-  [ -x "$BIN" ] || BIN="$(command -v mlx-serve || true)"
-  if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
-    echo "serve: mlx-serve not found (see README, 'Install')" >&2
-    exit 1
-  fi
-  MODEL="${MODEL:-$HOME/.mlx-serve/models/ddalcu/Qwen3.8-27B-MLX-Serve-4bit}"
-  MTP="${MTP:-1}"
-  # The prefix cache must hold every live session, or sessions evict each
-  # other and re-prefill their whole transcript. A session at ~55k tokens is
-  # ~4.8 GB here (KV + GDN snapshots), so 8 GB each leaves room to grow; the
-  # shipped one-session budget (9.4 GB) measured 3.9 turns/min against 10.7.
-  CACHE_MB="${CACHE_MB:-$(( NP * 8192 ))}"
-  ARGS=(--model "$MODEL" --serve --host "$HOST" --port "$PORT"
-        --ctx-size "$CTX" --max-concurrent "$NP"
-        --prefix-cache-mem "${CACHE_MB}MB" --log-file "$LOG")
-  if [ "$MTP" = "0" ]; then
-    ARGS+=(--no-mtp --no-pld --no-drafter)
-  fi
-  echo "serve: mlx-serve model=$(basename "$MODEL") ctx=$CTX concurrent=$NP cache=${CACHE_MB}MB mtp=$MTP"
-  echo "serve: http://$HOST:$PORT/v1  log: $LOG"
-  exec "$BIN" "${ARGS[@]}" "$@"
-  ;;
-
-*)
-  echo "serve: unknown ENGINE=$ENGINE (splash | mlx-serve)" >&2
+if [ ! -x "$BIN" ]; then
+  echo "serve: llama-server not found at $BIN" >&2
+  echo "serve: build it once with scripts/build_llama.sh (Homebrew v1.0.0 is too old:" >&2
+  echo "serve: it does not know the inkling2_loop architecture)" >&2
   exit 1
-  ;;
-esac
+fi
+if [ ! -f "$MODEL" ]; then
+  echo "serve: weights not found at $MODEL" >&2
+  echo "serve: see README, 'Install'" >&2
+  exit 1
+fi
+
+# This build compiles its Metal kernels from source at startup because the
+# machine has no Xcode Metal toolchain. Point it at build/bin/kernels.
+export GGML_METAL_PATH_RESOURCES="$(cd "$(dirname "$BIN")" && pwd)"
+
+TOTAL_CTX=$((NP * CTX))
+ARGS=(-m "$MODEL"
+      -c "$TOTAL_CTX" -np "$NP" -ub "$UB" -b 2048
+      -ngl 999 -fa on -ctk "$KV" -ctv "$KV"
+      -t "$THREADS"
+      -cram "$CACHE_RAM" -ctxcp "$CTXCP"
+      --host "$HOST" --port "$PORT"
+      --no-webui --metrics
+      --alias "$ALIAS" --jinja)
+if [ "$NCMOE" -gt 0 ]; then ARGS+=(-ncmoe "$NCMOE"); fi
+if [ "$CACHE_RAM" -eq 0 ]; then ARGS+=(--no-cache-idle-slots); fi
+
+echo "serve: llama.cpp $(basename "$MODEL") slots=$NP ctx/slot=$CTX ub=$UB kv=$KV ncmoe=$NCMOE"
+echo "serve: http://$HOST:$PORT/v1  model id: $ALIAS  log: $LOG"
+exec "$BIN" "${ARGS[@]}" "$@" > >(tee -a "$LOG") 2>&1

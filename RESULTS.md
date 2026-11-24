@@ -1,7 +1,196 @@
-# RESULTS — Apple M5 Max, 128 GB
+# RESULTS — Apple M1 Pro, 16 GB (and M5 Max history)
 
-Measured evidence for this repo's configuration. Every number here was produced
-on this machine with the harnesses in `scripts/`, one server at a time.
+Measured evidence for this repo. The first section is this branch's machine,
+2026-11-24. Everything after it is the M5 Max 128 GB branch's evidence, kept
+for history and not valid for this hardware.
+
+## M1 Pro 16 GB — Inkling 2 Mini (2026-11-24)
+
+Machine: Apple M1 Pro, 8 performance + 2 efficiency cores, 16-core GPU
+(`MTLGPUFamilyApple7`, simdgroup matrix, **no tensor API**), 16 GB unified,
+`recommendedMaxWorkingSetSize` 12.7 GB, macOS 27.
+
+Model: `thinkingmachines/Inkling-2-Mini`, 24 physical layers / 48 visits
+(middle 12 layers run 3×), 128-expert MoE with 8 active, 5.4B active params,
+hybrid local/global attention (20 of 24 layers are SWA), 1M trained context.
+
+Method: one engine at a time, with the other engine stopped. Prompts are the
+llama.cpp README slices in `data/`; the real tumwater fixture is not on this
+machine. `llama-bench` numbers are medians of one repetition (spread across
+repeats is ~1-5%); wire numbers are from `scripts/openai_stream_bench.py` and
+`scripts/turn_loop_bench.py`.
+
+### Engine shoot-out
+
+Both engines were given the same 26B/A5.4B model at a size that fits 16 GB.
+
+| engine | weights | decode, 1 stream | aggregate | prefill | long prompt |
+|---|---|---:|---:|---:|---|
+| **llama.cpp** pinned 4af4bb6, IQ2_XXS | 7.89 GiB | **15.9 t/s** @0, 14.8 @4k, 13.1 @8k | **25.4 t/s** at 4×16k; **19.4 t/s** at 2×64k | 126 t/s pp512, 94 t/s pp8192 | 7.5k prompt: 121 s cold, 0.41 s cached |
+| LAMQ (MLX) 8.9 GB + DSpark drafter | 8.85 GB | 16.1 t/s on a 34-token prompt (3.21 tok/check); **2.4 t/s at 4k** | n/a, one request at a time | **196 t/s at 4k** | **OOM at 8k** |
+| LAMQ (MLX) 8.9 GB, serial | 8.85 GB | 12.3 t/s, 256-token prompt | n/a | — | OOM at 8k |
+
+LAMQ's prefill is 2-3× llama.cpp's, but it cannot hold a session-sized prompt
+in 16 GB: the 8k prompt fails with `kIOGPUCommandBufferCallbackErrorOutOfMemory`
+even with `--prefill-chunk 2048`. Its server also runs one request at a time
+(HTTP 503 while busy) and only reuses prompt prefixes on loopback without a
+bearer key. Rejected for this fleet.
+
+The M5 branch's engines do not run this model: Splash is closed-source and has
+no `inkling2_loop`; mlx-serve has no support and its MLX 4-bit Inkling build is
+17.3 GB; Homebrew llama.cpp v1.0.0 (b12359) also predates `inkling2_loop`.
+
+### 64k/slot shape (required)
+
+The target is at least 64k context per slot with 1-2 slots. Every row below was
+started at `-c NP*65536`, IQ2_XXS, q8/q4 KV as noted, `-cram 0`, `-ctxcp 1`.
+
+| slots × ctx | KV | ub | ncmoe | starts? | warm aggregate | per stream | cold 4k TTFT (2 at once) |
+|---|---|---|---:|---|---:|---:|---:|
+| **2 × 64k** | **q8_0** | **64** | 0 | **yes (default)** | **19.41 t/s** | **9.6 t/s** | 165.4 s |
+| 2 × 64k | q4_0 | 128 | 0 | yes | 18.66 t/s | 9.3 t/s | **136.1 s** |
+| 2 × 64k | q8_0 | 128 | 4 | yes | 11.22 t/s | 5.5 t/s | 355.3 s |
+| 2 × 64k | q8_0 | 128 | 0 | **no** (Metal OOM) | — | — | — |
+| 2 × 64k, Q2_K_XL | q4_0 | 128 | 0 | yes | 18.38 t/s | 9.1 t/s | 146.0 s |
+| 2 × 64k, Q2_K_XL | q8_0 | 64 | 0 | starts, OOMs on two concurrent 4k prefills | — | — | — |
+| 2 × 64k | q8_0 | 64 | 4 | (ub64 q8 no-ncmoe fits; ncmoe not retested) | — | — | — |
+| 1 × 64k | q8_0 | 128 | 0 | yes | not fleet-benched | — | — |
+
+The warm-prefix TTFTs were 1.03 s (q8/ub64), 0.54 s (q4/ub128) and 1.04 s
+(q8/ub128/ncmoe4) for an identical 4k prompt. The q8 default is 4% faster in
+aggregate than q4 and keeps full KV precision; q4 prefills 18% faster because
+ub128 is allowed. q8 at ub128 fails to allocate the graph compute buffer, so
+the 64k shape trades ubatch (prefill) for KV precision and decode.
+
+A 62,970-token prompt was then sent to the q8/ub64 default end to end; the
+result is in "Long-prompt check" below.
+
+### Long-prompt check (64k end to end)
+
+A 62,970-token prompt (246,304 characters from `data/prompt_128k.txt`) was sent
+to the default 2 × 64k, q8_0, ub64 server with `max_tokens = 4`.
+
+| run | TTFT | prefill average | result |
+|---|---:|---:|---|
+| cold, first request | **1570.56 s** | 40.1 t/s | completed, no OOM |
+| identical prompt again | **2.02 s** | cached prefix | completed |
+
+The server's prefill chunks fell from 77.9 t/s at 2k tokens to 42.2 t/s at
+57k. The 64k slot is usable end to end, but a cold 63k prompt costs 26 minutes;
+the cached follow-up is 2 s. That is the number that decides whether a long
+session is practical on this machine.
+
+### Quants
+
+| quant | file | llama.cpp size | pp512 | tg64 | 4-way 16k×4 | Unsloth KLD | top-1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **UD-IQ2_XXS** (default) | 8.49 GB | 7.89 GiB | 125.6 t/s | **15.87 t/s** | **25.4 t/s** (ub512) | 0.0726 | 90.6% |
+| UD-Q2_K_XL (`QUALITY=1`) | 9.14 GB | 8.50 GiB | 123.7 t/s | 15.55 t/s | 24.2 t/s (ub256) | **0.0595** | **91.6%** |
+| UD-IQ1_S | 7.76 GB | — | — | — | — | 0.0911 | 89.4% |
+
+Q2_K_XL is 5% slower in aggregate and needs `-ub 256` (the 16k×4 shape OOMs
+with ub512), but has better KLD/top-1. IQ2_XXS is the speed/default choice on a
+16 GB machine; the quality table is Unsloth's, not measured here. IQ1_S was not
+downloaded: the 0.25 GiB saving does not buy a shape that IQ2 cannot fit.
+
+### Decode at depth (IQ2_XXS, 1 stream)
+
+| depth | q8_0 KV | f16 KV |
+|---|---:|---:|
+| 0 | 15.56 t/s (15.87 in a second run) | 15.32 t/s |
+| 4096 | 14.80 t/s | 13.82 t/s |
+| 8192 | 13.08 t/s | 14.45 t/s |
+
+q8 is kept for the four-session shape. f16 was not consistently faster and
+costs ~0.5 GiB at 8k/slot.
+
+### Prefill
+
+| ubatch | pp512 | pp2048 | pp8192 |
+|---|---:|---:|---:|
+| 512 (default) | 118.3-125.6 t/s | 106.5 t/s | 94.0 t/s |
+| 1024 | 125.6 t/s | 102.7 t/s | 84.8 t/s |
+
+Wire TTFT at 8k×1: 63.1 s for a 4k prompt (server chat template), 121.0 s for
+7.5k; the same prompts resume from cache in 1.25 s and 0.41 s. Prefill, not
+decode, decides cold-turn latency on this machine.
+
+### Fleet shape: 4 × 16k (IQ2_XXS, q8 KV, ub512, `FLEET=1`)
+
+This is the highest aggregate shape measured, not the default. It is here
+because it sets the upper bound on decode throughput when 64k/slot is not
+required.
+
+| metric | value |
+|---|---:|
+| decode aggregate, warm prefix | 25.4 t/s |
+| decode per stream | 6.3 t/s |
+| TTFT, warm prefix | 1.25-1.30 s |
+| cold 4k prompt, 4 at once | TTFT 153-243 s |
+| turn loop, 4 sessions, 2-4k contexts, 128 out | 3.0 turns/min |
+| turn-loop aggregate output (incl. prefill) | 6.28 t/s |
+| turn-loop aggregate prefill | 205 t/s |
+| turn-loop TTFT p50 / p90 | 32.8 s / 125.7 s |
+
+llama.cpp's startup allocation at this shape: 7.61 GiB Metal model buffer +
+469 MiB mapped, KV 136 MiB per 8k on 8 full-attention layers plus 127.5 MiB
+for the 40 SWA layers, 3.66 MiB recurrent state, ~991 MiB compute buffer.
+
+### Context that fits
+
+| slots × context | ubatch | starts? |
+|---|---|---|
+| 4 × 16k | 512 | yes (`FLEET=1`; not the 64k default) |
+| 4 × 16k, Q2_K_XL | 512 | **no** (Metal OOM) |
+| 4 × 16k, Q2_K_XL | 256 | yes |
+| 4 × 32k | 512 or 256 | **no** |
+| 2 × 32k | 512 | **no** |
+| 2 × 32k | 256 | yes |
+| 1 × 32k | 256 | yes |
+| 1 × 32k | 512 | **no** |
+| 2 × 64k | 64 | yes (default; q8 KV) |
+| 2 × 64k | 128 | **no** with q8 KV; yes with q4 KV |
+| 1 × 64k | 128 | yes with q8 KV |
+
+The failure is the graph compute buffer at 32k×ub512, not the KV cache: the
+same 32k slot starts with `-ub 256`. Four 32k slots still OOM with 256.
+
+### Rejected levers
+
+* **DSpark speculation.** The unsloth `dspark-Inkling-2-Mini-Q8_0.gguf` has a
+  `joint_proj.weight` of 5120×768 where llama.cpp's loader expects 2816×768,
+  and after relaxing that it is a head-only delta (38 tensors vs 58 expected:
+  no layer q/k/v, no `fc`). `_Old` instead has `markov_w1` 201024 columns while
+  the tokenizer has 200058. Neither loads. No Metal speculative decoder exists
+  for the looped architecture.
+* **n-gram speculation.** Copy-heavy 4k prompt: 14.3 t/s (`ngram-simple`),
+  14.8 (`ngram-map-k`) vs 14.9 baseline. General prompt: 13.6/14.8 vs 14.8.
+  No win, so it is off.
+* **CPU MoE split (`-ncmoe`).** Decode 1 stream: 4 layers 15.80 (free),
+  8 layers 11.14, 12 layers 7.70, 16 layers 5.88. Prefill collapses after 8.
+  At 4 slots, 4 CPU layers costs 22% aggregate (19.9 vs 25.4). It does not
+  unlock a larger context that IQ2/all-GPU cannot already run.
+* **f16 KV / FA off.** 15.7 vs 15.6 t/s at depth 0; f16 costs memory and q8
+  needs FA. Kept `-fa on -ctk q8_0 -ctv q8_0`.
+* **Kernel rewrite.** The M1 has no tensor API, and the iq2_xxs `mul_mv_id`
+  path already launches 8 experts × 288 threadgroups (nsg=2, nr0=4). Decode
+  is latency/launch-bound (48 visits × ~15-20 dispatches), not bandwidth-bound
+  (~12 GB/s effective of ~200 GB/s). The upstream pre-M5 kernels were left in
+  place; the only fork is the build (runtime shader compilation, no Xcode).
+
+### Client compatibility
+
+`scripts/toolcall_smoke.py` against the default server: all three cases pass
+(streamed `delta.tool_calls`, parallel reads, `finish_reason: tool_calls`);
+reasoning arrives as `reasoning_content`, never inline `think`. llama.cpp
+accepts any requested model id, so old `Qwen3.8-27B*` ids still return 200.
+
+---
+
+# RESULTS — Apple M5 Max, 128 GB (history)
+
+Measured evidence for the previous branch. Every number here was produced
+on that machine with the harnesses in `scripts/`, one server at a time.
 
 The default is **Splash 1.6.0 on `mlx-community/Qwen3.8-27B-4bit` with the
 `incoai` DFlash2 drafter, 4 lanes** (2026-11-08). It was chosen by the

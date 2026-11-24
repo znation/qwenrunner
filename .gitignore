@@ -1,15 +1,10 @@
-# Model weights live outside the repo, in ~/.mlx-serve/models. Nothing here is
-# tracked.
+# Weights live outside the repo, in ~/opt/inkling. Nothing here is tracked.
 models/
 
 # Scratch
 __pycache__/
 *.pyc
 *.pyo
-
-# Rewritten on every ./serve.sh run.
-logs/mlx-serve*.log
-logs/mlx-serve*.log.*
 
 # Harness output (scripts/turn_loop_bench.py --out default).
 logs/turn_loop.jsonl

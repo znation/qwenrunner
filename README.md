@@ -1,214 +1,189 @@
-# qwenrunner
+# qwenrunner — Inkling 2 Mini, 64k/slot on a 16 GB M1 Pro
 
-A local inference stack for **Qwen3.8-Flash-Next** on an **Apple M5 Max with
-128 GB** of unified memory, tuned for one workload: the [tumwater](../tumwater)
-agent fleet, **four pi sessions at once** against one server. It runs
-[Splash](https://github.com/incoai/splash) on the GSQ-RCO GGUF at IQ3_S (83.6
-GB) with a Flash-Next DFlash2 drafter and vision on.
+A local inference stack for **Inkling 2 Mini** on **this Mac: M1 Pro, 16 GB
+unified memory, 16-core GPU**. It runs **llama.cpp (Metal)** from a pinned
+source build with **UD-IQ2_XXS** weights, **two slots at 64k context**, q8_0 KV.
 
-Flash-Next is the 125B-A6B `qwen4_exp` preview: 48 layers of Gated DeltaNet +
-Qwen Sparse Attention feeding a 512-expert MoE (6B active per token), plus a 51B
-n-gram embedding table. Splash holds the ~49 GB of routed experts resident and
-streams the n-gram table and long-request KV from the SSD, which is how 83.6 GB
-of weights and 4 × 128k sessions fit in ~112 GiB of working set (93 GiB peak).
-
-The previous default, **Qwen3.8-27B** (a hybrid: 64 blocks, only 16 of them full
-attention, the rest Gated DeltaNet), is kept runnable via
-`MODEL=mlx-community/Qwen3.8-27B-4bit`.
+The previous branch tuned Qwen3.8-Flash-Next / Qwen3.8-27B for an M5 Max with
+128 GB. None of that carries over: Flash-Next is 83.6 GB, the 27B builds are
+9-16 GB before KV, and this machine's Metal working set is 12.7 GB. Inkling 2
+Mini is a 26.4B/5.4B-active looped MoE; at IQ2_XXS it is **7.89 GiB**, which
+leaves room for 2 × 64k of KV.
 
 ## Result
 
-Measured by replaying real tumwater sessions against each engine:
-`scripts/tumwater_replay.py`, 4 sessions at once, 16 scored turns each at
-25-55k tokens of depth. Two reps per arm (Splash's default has three). Full
-table and method in [`RESULTS.md`](RESULTS.md), "Engine shoot-out".
+Measured on this machine, one engine at a time, with the harnesses in
+`scripts/` (method and all runs in [`RESULTS.md`](RESULTS.md), "M1 Pro 16 GB"):
 
-| engine (weights) | turns/min | aggregate out t/s | per-stream t/s | TTFT p50 / p90 |
+| shape | decode per stream | aggregate | cold 4k TTFT | cached TTFT |
 |---|---:|---:|---:|---:|
-| **Flash-Next IQ3_S (Splash 1.7.0 + DFlash2)**, `./serve.sh` | **16.6-17.7** | **92-101** | 119-127 | 7-7.6 / 20-21 s |
-| Inkling 2 Mini IQ4_NL (llama.cpp, day 0), `ENGINE=inkling` | 7.3 | 30 | 13 | 5 / 13 s |
-| Splash 1.6.0 (Qwen3.8-27B MLX 4-bit + DFlash2), previous default | 15.0-16.0 | 64-72 | 27-34 | 2.2-3.4 / 10-14 s |
-| Kapitsa 0.2.31 (`27b` 4-bit + DFlash2, 4 slots) | 10.7-11.2 | 45-47 | 15 | 1.7-2.1 / 4.6 s |
-| mlx-serve 26.11.2, `NP=4`, 32 GB prefix cache | 10.7-11.3 | 17-19 | 16-18 | 6.6-8.3 / 21-31 s |
-| oMLX 0.7.3 (MLX 4-bit + DFlash2) | 6.6 | 26 | 9 | 5.7 / 12.8 s |
-| mlx-serve 26.11.2, as previously shipped (`NP=2` cache budget) | 3.9 | 6 | 18 | 11.5 / 128 s |
+| **2 × 64k, q8 KV, ub64 (default)** | **9.6 t/s** | **19.4 t/s** | 165 s (2 at once) | 1.03 s |
+| 2 × 64k, q4 KV, ub128 (`KV=q4_0`) | 9.3 t/s | 18.7 t/s | **136 s** (2 at once) | **0.54 s** |
+| 2 × 64k, q8 KV, ub128, 4 CPU expert layers | 5.5 t/s | 11.2 t/s | 355 s (2 at once) | 1.04 s |
+| 2 × 64k, Q2_K_XL weights, q4 KV, ub128 (`QUALITY=1 KV=q4_0`) | 9.1 t/s | 18.4 t/s | 146 s (2 at once) | 0.60 s |
+| 4 × 16k, q8 KV, ub512 (`FLEET=1`) | 6.3 t/s | **25.4 t/s** | 153-243 s (4 at once) | 1.25 s |
+| 1 × 64k, q8 KV, ub128 | starts; not fleet-benched | — | — | — |
 
-**Flash-Next is now the default** (row above): on the same 4-session, 128k
-tumwater replay it does ~10% more turns/min and ~50% more output t/s than the
-best 27B arm, at the cost of ~2.5× worse first-token time and 2× the memory.
+The default meets the 64k/slot requirement with two live sessions and full
+q8 KV precision. It does **9.6 t/s per stream, 19.4 t/s aggregate**. `FLEET=1`
+is 31% faster in aggregate but caps context at 16k.
 
-The last row is the day-0 **Inkling 2 Mini** experiment (Thinking Machines'
-looped transformer, 2026-11-20; 26.4B/5.4B active, Apache 2.0): llama.cpp main
-+ the official IQ4_NL GGUF, one replay rep. It is ~2.3× slower in turns/min,
-~3.3× slower in aggregate output and ~10× slower per stream than Flash-Next
-(no Metal speculative decoding exists for the looped arch yet), but uses 39 vs
-93 GiB and has better TTFT tails; it is only worth running if Flash-Next
-quality is not needed (it benchmarks at Qwen3.8-27B class) and the memory or
-latency win matters. Full numbers and the MLX day-0 findings in
-[`RESULTS.md`](RESULTS.md), "Inkling 2 Mini day 0".
-
-The 27B's own win, for history:
-
-**This is 4.1× the previous default's turn rate and ~10× its output
-throughput** on the same machine and the same model.
-
-| lever | setting | evidence |
-|---|---|---|
-| runtime | **Splash 1.6.0** (`ENGINE=splash`, default) | the only engine measured here whose speculative decoding stays on while four requests decode: its DFlash2 draft/verify cycle runs batched across all four lanes, so each stream keeps ~29 t/s at 40k depth beside three others. mlx-serve's speculation is a single-stream win (73 t/s alone) that falls to ~16 t/s per stream once sessions overlap; oMLX's batched DFlash runs at ~9 |
-| weights | **`mlx-community/Qwen3.8-27B-4bit`** (affine 4-bit, 16.1 GB) | mxfp4 (15.2 GB) and GGUF UD-Q4_K_M measure the same on Splash: 16.3/15.6 and 14.7/15.7 turns/min against 15.0/15.7. Format is not a lever on this engine, so the affine build is kept |
-| drafter | `incoai/Qwen3.8-27B-DFlash2` | picked and downloaded by Splash itself |
-| concurrency | **4** (`NP=4`) | tumwater's fleet size. Splash decodes 4 lanes at once by design; a fifth request queues |
-| context | **128k** per session | tumwater's runs peak around 64-80k; recorded request p90 is 81k |
-| prefix cache | Splash's own, plus a 32 GB SSD tier | 96.6 % of prompt tokens served from cache on the replay, the same as every other engine once it is sized for four sessions |
-| idle release | **off** | Splash unwires the weights after 10 idle minutes by default, so the next turn after a quiet spell would pay a reload |
-
-**The previous default lost most of its speed to its prefix cache, not its
-kernels.** mlx-serve sized the cache for *one* 128k session (9.4 GB). Four
-tumwater sessions at ~55k tokens are ~4.8 GB each, so they evicted each other,
-and a quarter of all prompt tokens were re-prefilled: turns at 40-55k depth waited
-100-410 s for a first token. Raising the budget to 32 GB alone took it from 3.9 to
-10.7 turns/min. `ENGINE=mlx-serve` keeps that engine runnable, with the cache
-now sized from `NP`.
+Single-stream microbenchmark at shallow depth, same model: **15.9 t/s** at
+depth 0, 14.8 at 4k, 13.1 at 8k; prefill 126 t/s at 512 tokens, 94 t/s at 8k.
 
 ## Hardware
 
 | | |
 |---|---|
-| CPU | Apple M5 Max, 18 cores (6 super + 12 performance) |
-| GPU | integrated, 40 cores, `MTLGPUFamilyMetal4`, unified memory |
-| RAM | 128 GB unified (`recommendedMaxWorkingSetSize` ≈ 112 GiB) |
+| CPU | Apple M1 Pro, 8 performance + 2 efficiency cores |
+| GPU | integrated, 16 cores, `MTLGPUFamilyApple7`, simdgroup matrix, no tensor API |
+| RAM | 16 GB unified (`recommendedMaxWorkingSetSize` = 12.7 GB) |
 | OS | macOS 27 |
+
+The M1 Pro has no tensor API (llama.cpp logs `has tensor = false`), so the
+M5-only MMA paths are off. The stock pre-M5 kernels are what run.
 
 ## Install
 
-```bash
-brew tap incoai/tap
-brew install incoai/tap/splash
-```
+### 1. Build llama.cpp
 
-On its first start `serve.sh` downloads the Flash-Next weights (83.6 GB at
-IQ3_S) and the Flash-Next DFlash2 drafter into Splash's own store
-(`~/Library/Application Support/Splash/models`).
-
-The previous engine stays available as `ENGINE=mlx-serve`. To install it, use
-its release binary; the Homebrew tap builds from source, which takes over 30
-minutes:
+The Homebrew bottle is v1.0.0 (b12359) and **does not know `inkling2_loop`**.
+This branch pins a later commit and builds it without Xcode's Metal toolchain
+(see the script header):
 
 ```bash
-mkdir -p ~/opt/mlx-serve && cd ~/opt/mlx-serve
-curl -sL https://github.com/ddalcu/mlx-serve/releases/latest/download/mlx-serve-bin-macos-arm64.tar.gz | tar xz
-~/opt/mlx-serve/mlx-serve-macos-arm64/mlx-serve pull ddalcu/Qwen3.8-27B-MLX-Serve-4bit
+scripts/build_llama.sh          # ~1 minute after clone, into ~/opt/llama-cpp
 ```
 
-## Run
+The `.metal` sources are installed beside the binaries and compiled by
+Metal.framework at startup (~5 s, once per process). The only source change is
+disabling the build-time metallib target.
+
+### 2. Weights
 
 ```bash
-./serve.sh                       # Splash, Flash-Next IQ3_S, 4 sessions, 128k, :8090
-MODEL=mlx-community/Qwen3.8-27B-4bit ./serve.sh   # the previous 27B default
-ENGINE=mlx-serve ./serve.sh      # the older mlx-serve engine (27B, kept runnable)
-ENGINE=inkling ./serve.sh        # Inkling 2 Mini IQ4_NL on llama.cpp (day 0, text-only)
+mkdir -p ~/opt/inkling && cd ~/opt/inkling
+curl -L --retry 5 -O \
+  https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-UD-IQ2_XXS.gguf
+# optional higher-quality quant for QUALITY=1 (9.14 GB):
+curl -L --retry 5 -O \
+  https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-UD-Q2_K_XL.gguf
 ```
 
-OpenAI-compatible at `http://127.0.0.1:8090/v1`. Logs go to
-`logs/<engine>.8090.log`.
+### 3. Serve
 
-Env: `ENGINE MODEL CTX NP PORT HOST ALIAS LOG_DIR`, plus `CACHE_MB MTP` for
-mlx-serve.
+```bash
+./serve.sh                       # 2 slots x 64k, q8 KV, :8090
+KV=q4_0 ./serve.sh               # 2 x 64k, faster cold prefill
+NP=1 ./serve.sh                  # 1 x 64k
+FLEET=1 ./serve.sh               # 4 x 16k, max aggregate
+```
+
+OpenAI-compatible at `http://127.0.0.1:8090/v1`, model id `Inkling-2-Mini`.
+Logs go to `logs/llama.8090.log`.
+
+Env: `MODEL NP CTX UB KV NCMOE FLEET QUALITY CACHE_RAM CTXCP PORT HOST ALIAS
+LOG_DIR THREADS LLAMA_DIR LLAMA_BIN`. `CTX` is per slot; the server's total
+context is `NP * CTX`.
+
+## Why llama.cpp and these flags
+
+| lever | setting | evidence |
+|---|---|---|
+| engine | **llama.cpp** pinned `4af4bb6` | only tested engine that loads Inkling 2 Mini and holds a 64k prompt with two slots. LAMQ (MLX) is faster on a 34-token prompt (16.1 vs ~12 t/s), drops to 2.4 t/s at 4k and OOMs at 8k; its server handles one request at a time and returns 503 while busy |
+| weights | **UD-IQ2_XXS, 7.89 GiB** | Q2_K_XL (8.50 GiB) measures the same decode at 4×16k (15.55 vs 15.87 t/s) and has better Unsloth KLD (0.0595 vs 0.0726) / top-1 (91.6% vs 90.6%). At 2×64k it starts with q8 KV but OOMs during two concurrent 4k prefills; with q4 KV + ub128 it runs at 18.4 t/s aggregate (5% below IQ2) and prefills 12% faster. IQ1_S saves only 0.25 GiB |
+| slots × context | **2 × 65536** | the required shape. 2×64k q8 with ub128 OOMs; ub64 fits. 1×64k fits with ub128; 4×64k does not fit at any ubatch tried |
+| ubatch | **64** | 2×64k + q8 KV needs ub64 for the graph compute buffer. q4 KV halves the cache and fits ub128; that prefills 18% faster and decodes 4% slower |
+| KV type | **q8_0** | q8+ub64 (19.4 t/s) beats q4+ub128 (18.7 t/s) in aggregate and keeps full KV precision; q4 is the cold-prefill choice and is required for Q2_K_XL at this shape |
+| flash attention | **on** | required for the quantized KV cache |
+| prompt cache | `-cram 0 --no-cache-idle-slots` | on 16 GB the 8 GiB default competes with the weights. Idle slots keep their KV in place instead of snapshotting to RAM and dropping it |
+| checkpoints | `-ctxcp 1` | the default 32 multiplies SWA state per slot |
+| CPU MoE | **off** | `-ncmoe 4` is free at 15.9 t/s on one stream but costs ~40% aggregate at 2×64k (11.2 vs 19.4) |
+| f16 KV / FA off | not used | f16 at 8k measured 14.45 vs 13.08 t/s but does not fit the required shape; q8 needs FA |
+
+**Not carried over from the M5 branch:** Splash (no Inkling support, closed
+source), mlx-serve (no `inkling2_loop` support; its MLX 4-bit build is 17.3
+GB), Kapitsa, and the 27B/Flash-Next defaults. They cannot run this model on
+this machine.
+
+**Speculative decoding is unavailable.** llama.cpp has a DSpark path, but the
+shipped `Inkling-2-Mini` drafter GGUFs do not load: the newer one has a
+5120-row `joint_proj` where the loader expects 2816 and is a head-only delta
+(38 tensors vs 58 expected); the `_Old` one has a padded-vocabulary mismatch.
+N-gram speculation was measured on a copy-heavy prompt: 14.3-14.8 t/s against
+14.9 baseline, so it is off. No Metal MTP drafter exists for the looped
+architecture yet.
 
 ## Clients
 
-`pi` and `omp` are pointed at this server from their own configs:
-`~/.pi/agent/models.json` and `~/.omp/agent/models.yml`, provider `qwenrunner`,
-model id `Qwen3.8-27B-MLX-Serve-4bit`. The switch to Flash-Next needs **no
-client change**: `serve.sh` announces `Qwen3.8-Flash-Next` as primary and still
-accepts both old 27B ids. This matters because Splash rejects a model name it
-does not serve, with `model_not_found`. Vision is on (mmproj), so image and PDF
-input work.
+The server announces `Inkling-2-Mini`. llama.cpp accepts any requested model
+id, so the existing pi/omp configs keep working without an edit even though
+they still send `Qwen3.8-27B-MLX-Serve-4bit` (verified: HTTP 200 for the old
+ids and for `Inkling-2-Mini`).
 
-Checked against Splash with the old id (`scripts/toolcall_smoke.py`):
+Checked against this server (`scripts/toolcall_smoke.py`):
 
 | field | value |
 |---|---|
-| tool calls | streamed `delta.tool_calls` with JSON arguments; parallel calls work; `finish_reason: tool_calls` |
-| reasoning | in a separate `reasoning_content` field, never inline `<think>`, so pi's strip-thinking sees it |
-| `reasoning_effort` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh` and `max` are all accepted; `none` turns thinking off |
-| context | 131 072 per conversation (`context_length` at `GET /v1/models`) |
-| input | text, image, PDF |
-
-For tumwater, the fleet's `maxConcurrent` plus the director should not exceed
-the server's 4 lanes. A fifth request queues behind a whole turn rather than
-joining the batch.
+| tool calls | streamed `delta.tool_calls`; parallel calls work; `finish_reason: tool_calls` |
+| reasoning | separate `reasoning_content`, never inline `think` |
+| context | 64k per conversation at the default shape |
+| input | text. Inkling is multimodal, but the 0.64 GB mmproj is not loaded by default on a 16 GB machine |
 
 ## Measured
 
-### The tumwater shape
+All runs 2026-11-24 on the machine above, serialized, with the other engine
+stopped. Prompts are the llama.cpp README slices in `data/`; the real tumwater
+fixture is not on this machine. Full table and caveats in
+[`RESULTS.md`](RESULTS.md).
 
-Workload, from 19 358 recorded tumwater turns (508 pi sessions):
-
-| | p50 | p90 |
-|---|---:|---:|
-| request prompt | 39.5k tokens | 81k |
-| new tokens per turn | 747 | 3.2k |
-| output tokens per turn | 333 | 2.2k |
-| turns per session | 29 | 78 |
-
-About one turn in 23 carries a context edit: tumwater's context-shake elides an
-old tool output in place, which invalidates the cached prefix from that point
-on. The replay reproduces those edits where they happened.
-
-So a turn decodes a few hundred tokens at 20-80k depth after prefilling ~750
-new ones, with four sessions at once. What decides it is batched decode at
-depth, and a prefix cache that holds all four sessions.
-
-### Single stream (previous engine, for reference)
-
-`mlx-serve` alone, one request, nothing cached (`scripts/openai_stream_bench.py`):
-73.4 t/s decode at 4k, 61.7-82.0 at 30k, 46.9 at 128k, and 461 t/s prefill at
-128k. That single-stream lead is real. It just does not survive four
-overlapping sessions.
+| shape | result |
+|---|---|
+| decode, 1 stream, 0 / 4k / 8k depth | 15.87 / 14.80 / 13.08 t/s |
+| decode, 2 × 64k streams, warm prefix | 19.4 t/s aggregate, 9.6 per stream |
+| decode, 4 × 16k streams, warm prefix | 25.4 t/s aggregate, 6.3 per stream |
+| prefill, pp512 / pp2048 / pp8192 (ub512) | 125.6 / 106.5 / 94.0 t/s |
+| TTFT, 4k cold, 2×64k default | 165 s |
+| TTFT, 4k cached, 2×64k default | 1.03 s |
+| 62,970-token prompt, 2×64k q8 ub64 | **1570.6 s cold / 2.02 s cached**, no OOM |
+| memory | 7.89 GiB weights + ~1 GiB compute + 2 × ~1.1 GiB q8 KV |
 
 ## Harnesses
 
-All stdlib-only, and all drive any OpenAI-compatible endpoint:
+All stdlib-only and engine-agnostic:
 
 ```bash
-# tumwater replay: extract a fixture from the local pi session store (keep it
-# out of the repo: it is real transcript content), then replay it
-python3 scripts/tumwater_replay.py extract --out /tmp/tumwater_replay.json
-python3 scripts/tumwater_replay.py run --base-url http://127.0.0.1:8090/v1 \
-    --model Qwen3.8-27B --fixture /tmp/tumwater_replay.json --label my-arm -v
+python3 scripts/openai_stream_bench.py --base-url http://127.0.0.1:8090/v1 \
+    --model Inkling-2-Mini --prompt-file data/long_prompt.txt --reps 2 \
+    --concurrency 2 --max-tokens 96
 
-# one arm end to end: start a server, wait for it, replay, stop that process
-FIXTURE=/tmp/tumwater_replay.json scripts/bench_arm.sh my-arm 8100 \
-    mlx-community/Qwen3.8-27B-4bit -- splash serve --model mlx-community/Qwen3.8-27B-4bit \
-    --port 8100 --max-context 128K --no-webui --idle-release off --offline
+python3 scripts/toolcall_smoke.py --base-url http://127.0.0.1:8090/v1 \
+    --model Inkling-2-Mini
+```
 
-python3 scripts/replay_table.py                 # results/replay.jsonl -> table
-python3 scripts/toolcall_smoke.py --base-url http://127.0.0.1:8090/v1 --model Qwen3.8-27B
+llama.cpp's microbenchmark:
 
-python3 scripts/openai_stream_bench.py ...      # one stream at a fixed depth
-python3 scripts/turn_loop_bench.py ...          # synthetic N-session loop
+```bash
+GGML_METAL_PATH_RESOURCES=$HOME/opt/llama-cpp/build/bin \
+  $HOME/opt/llama-cpp/build/bin/llama-bench \
+  -m ~/opt/inkling/Inkling-2-Mini-UD-IQ2_XXS.gguf \
+  -p 512 -n 64 -d 0,8192 -ngl 999 -fa on -ctk q8_0 -ctv q8_0
 ```
 
 ## Caveats
 
-* **The replay is real input but not real output.** Each turn sends the
-  recorded transcript (thinking stripped, as tumwater does), not the model's
-  own previous answers. Output lengths differ by engine: Splash and Kapitsa ran
-  to the 512-token cap on ~36-41 of 64 turns, mlx-serve on 3. The two headline
-  metrics disagree on which way that cuts. Turns/min favours short answers,
-  and Splash still leads it. Output t/s favours long answers, and it leads
-  that too, by 1.4-4×.
-* **The host was not quiet.** tumwater itself was running (on its API models)
-  throughout, with load average 1-11. Every arm records `loadavg_start/end`;
-  the reps that agree to ~5 % were taken at different loads.
-* **No quality comparison between quants.** Affine 4-bit is the default
-  because mxfp4 and GGUF bought no speed on Splash, not because they were
-  measured worse.
-* **Splash is closed-source** (a Homebrew-distributed binary), with a fixed lane
-  count of 4. More than four concurrent clients queue, and that has not been
-  measured.
-* **Kapitsa has the best tail latency** (TTFT p90 4.6 s vs Splash's 10-14 s) at
-  two-thirds of Splash's throughput. A fleet that cares more about worst-case
-  first-token time than turns per minute could prefer it. It is not wired into
-  `serve.sh`.
+* **The real tumwater workload was not replayed.** There is no fixture on this
+  machine. The prompts are llama.cpp README slices; the turn-loop harness has
+  the same mechanics but synthetic content.
+* **64k prefill is slow.** At the default shape the server prefills 77.9 t/s
+  at 2k tokens but 42.2 t/s at 57k, so a full 62,970-token cold prompt took
+  **1570.6 s (26 min)**. The same prompt again took 2.02 s from the prefix
+  cache. This is the dominant cost for long sessions.
+* **2 × 64k is the configured ceiling.** 1 × 64k fits with q8/ub128. 4 × 64k
+  was not attempted because 2 × 64k q8 already needs ub64 and 4 × 32k OOMs
+  even at ub256; expect it not to fit.
+* **No quality evaluation was run.** The quant comparison uses Unsloth's
+  published KLD/top-1 table, not task scores on this machine.
+* **The host was not quiet.** Other user apps were running; runs were
+  serialized one engine at a time. Numbers that matter were repeated and
+  agreed within ~5%.
