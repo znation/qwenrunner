@@ -243,6 +243,37 @@ So the fork is at **12.26 t/s at 64k with the exact 3-pass model**, against
 pass**, which changes the model; the exact path is bounded by the 15.56 t/s
 attention-free stack. This is a hardware/stack ceiling on 16 GB, not a
 remaining attention bug.
+### Speculative decoding attempt (2026-11-24)
+
+`INK_SPEC=1` adds speculative verification to the hybrid path:
+
+* n-gram drafts of up to 4 tokens from the prompt/generated history;
+* logits and argmax for every verification row (`slogits`/`samax`);
+* per-token conv-state history and `k_cs_restore` for exact rollback when a
+  draft is rejected part-way;
+* exact no-draft verification matches the baseline at 64k (11.7 vs 12.0 t/s).
+
+Measured draft acceptance on the 64k README prompt was 11/28 (up to 4
+consecutive tokens), but speculative decoding is **slower**, not faster:
+
+| path | 5.6k | 64k |
+|---|---:|---:|
+| no spec | 15.28 t/s | 12.26 t/s |
+| spec, no draft | 15.3 | 11.7 |
+| spec, n-gram drafts | 13.08 | **1.42** |
+
+The 64k verification batch cannot use `k_attn_q1` (it is single-query). It
+falls back to prefill attention: the scalar `k_attn_b8` path over 64k is
+several times slower than q1, so a 5-row verify costs more than the tokens it
+accepts. The MPP `k_attn_bt` path is faster but produces different logits from
+q1 on M1, so it is not usable for exact verification. A multi-query version of
+the q1 kernel is the missing piece; it has to share the KV read without
+multiplying the scalar softmax work.
+
+So speculative decoding does not reach 15 t/s on this M1 either. The exact
+3-pass result remains **12.26 t/s at 64k**.
+
+
 
 ### Fleet shape: 4 × 16k (IQ2_XXS, q8 KV, ub512, `FLEET=1`)
 

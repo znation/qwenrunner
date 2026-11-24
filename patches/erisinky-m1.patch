@@ -202,15 +202,23 @@ index 3b20698..d342d14 100644
  [profile.release]
  opt-level = 3
 diff --git a/src/engine.rs b/src/engine.rs
-index c96fa17..a3d0d47 100644
+index c96fa17..368f739 100644
 --- a/src/engine.rs
 +++ b/src/engine.rs
-@@ -80,10 +80,10 @@ const C_MIXF: u32 = 6; const C_ROUTER: u32 = 7; const C_GU: u32 = 8; const C_DOW
+@@ -68,6 +68,7 @@ const KV_CAP0: usize = 64;
+ pub const NTC: usize = 2;
+ const MOE_CLS: [(&str, usize, usize); NTC] = [("k_moe_sg8", 128, 256), ("k_moe_sg4", 64, 128)];
+ pub const MAX_SPLIT: usize = 256;
++pub const MAX_SPEC: usize = 4;
+ 
+ /// kernel classes, for skip-mask profiling
+ pub const CLS_NAMES: &[&str] = &["embed", "mix_attn", "qkv", "attn", "combine", "wo", "mix_ffn", "router", "moe_gu", "moe_down",
+@@ -80,10 +81,10 @@ const C_MIXF: u32 = 6; const C_ROUTER: u32 = 7; const C_GU: u32 = 8; const C_DOW
  const C_OMIX: u32 = 12; const C_LMHEAD: u32 = 13; const C_ARGMAX: u32 = 14;
  
  pub const KERNELS: &[&str] = &[
 -    "k_embed", "k_mix", "k_mv", "k_ctrl_down", "k_ctrl_apply", "k_attn", "k_attn_combine",
-+    "k_embed", "k_mix", "k_mv", "k_ctrl_down", "k_ctrl_apply", "k_attn", "k_attn_q1", "k_attn_combine",
++    "k_embed", "k_mix", "k_mv", "k_ctrl_down", "k_ctrl_apply", "k_attn", "k_attn_q1", "k_attn_combine", "k_cs_restore",
      "k_moe_gu", "k_moe_down", "k_argmax1", "k_argmax2",
      "k_topk", "k_norm",
 -    "k_gemm", "k_moe_gemm", "k_gemm_t", "k_moe_gemm_t", "k_topk_b", "k_moe_route", "k_moe_comb_b", "k_postconv_b", "k_state_upd", "k_kvprep_b", "k_attn_b", "k_attn_bt", "k_ctrl_apply_b", "k_tohalf", "k_gemm_sg8", "k_gemm_sg4", "k_moe_sg8", "k_moe_sg4", "k_ctrl_gf", "k_moe_route3", "k_moe_comb_h", "k_attn_h", "k_kvcopy", "k_mix_b_1_1", "k_mix_b_2_1", "k_mix_b_3_1", "k_mix_b_4_1", "k_mix_b_5_1", "k_mix_b_6_1", "k_mix_b_1_3", "k_mix_b_2_3", "k_mix_b_3_3", "k_mix_b_4_3", "k_mix_b_5_3", "k_mix_b_6_3", "k_mix_b_1_4", "k_mix_b_2_4", "k_mix_b_3_4", "k_mix_b_4_4", "k_mix_b_5_4", "k_mix_b_6_4", "k_mix_b_id",
@@ -218,12 +226,14 @@ index c96fa17..a3d0d47 100644
      "k_touch",
  ];
  
-@@ -125,13 +125,20 @@ struct DevCopyArgs { src: u32, dst: u32, n: u32, pad: u32 }
+@@ -125,13 +126,22 @@ struct DevCopyArgs { src: u32, dst: u32, n: u32, pad: u32 }
  /// the last one a summary of the evicted keys with score bias `lastbias`); keys from position `r0` on are untouched
  pub struct Prune { bag: Buf, rows: usize, r0: usize, lastbias: f32, use_sum: bool }
  #[repr(C)] #[derive(Clone, Copy, Default)]
 -struct CombineArgs { part_off: u32, nsplit: u32, gate_off: u32, out_off: u32 }
 +struct CombineArgs { part_off: u32, nsplit: u32, gate_off: u32, out_off: u32, sink_off: u32 }
++#[repr(C)] #[derive(Clone, Copy, Default)]
++struct CsRollArgs { row: u32, rows: u32, nch: u32, nslots: u32 }
 +#[repr(C)] #[derive(Clone, Copy, Default)]
 +struct QAttnArgs {
 +    pos: u32, nkeys: u32, first_pos: u32, ring: u32, cap: u32, k_base: u32, v_base: u32,
@@ -241,28 +251,39 @@ index c96fa17..a3d0d47 100644
      act_off: u32, wscale: f32, beta: f32, lbeta: f32,
      dn_lo: u32, dn_hi: u32, dn_expert_bytes: u32, dn_row_bytes: u32,
      dn_type: u32, out_off: u32, res_off: i32, cs_off: u32,
-@@ -300,7 +307,7 @@ impl Pb {
+@@ -179,7 +189,7 @@ struct MoeCombArgs { yd_off: u32, inv_off: u32, sel_off: u32, out_off: u32 }
+ #[repr(C)] #[derive(Clone, Copy, Default)]
+ struct ConvBArgs { y_off: u32, ldy: u32, res_off: u32, out_off: u32, cs_off: u32, convw_off: u32, has_res: u32, pad: u32 }
+ #[repr(C)] #[derive(Clone, Copy, Default)]
+-struct StateArgs { x_off: u32, ldx: u32, cs_off: u32, nch: u32, t: u32, pad: [u32; 3] }
++struct StateArgs { x_off: u32, ldx: u32, cs_off: u32, nch: u32, t: u32, hist_off: u32, hist_stride: u32, pad: u32 }
+ #[repr(C)] #[derive(Clone, Copy, Default)]
+ struct KvPrepArgs {
+     t: u32, p0: u32, ring: u32, cap: u32, k_base: u32, v_base: u32, cs_off: u32, q_off: u32,
+@@ -300,7 +310,7 @@ impl Pb {
  pub struct Arena {
      pub q: u32, pub gate: u32, pub k: u32, pub v: u32, pub rel: u32, pub sink: u32, pub kdyn: u32, pub vdyn: u32,
      pub attn_g: u32, pub inp: [u32; 3], pub msg: [u32; 4], pub cin: [u32; 3], pub ctrlg: [u32; 4], pub ssp: [u32; 4],
 -    pub cat: [u32; 4], pub fin: u32, pub finc: u32, pub fout: u32, pub rlog: u32, pub sel: u32, pub sel_log: u32, pub act: u32, pub part: u32, pub logits: u32, pub amax: u32, pub total: u32,
-+    pub cat: [u32; 4], pub fin: u32, pub finc: u32, pub fout: u32, pub rlog: u32, pub sel: u32, pub sel_log: u32, pub act: u32, pub part: u32, pub q1q: u32, pub q1r: u32, pub logits: u32, pub amax: u32, pub total: u32,
++    pub cat: [u32; 4], pub fin: u32, pub finc: u32, pub fout: u32, pub rlog: u32, pub sel: u32, pub sel_log: u32, pub act: u32, pub part: u32, pub q1q: u32, pub q1r: u32, pub slogits: u32, pub samax: u32, pub logits: u32, pub amax: u32, pub total: u32,
  }
  const N_VEC: usize = 16;
  /// hidden-state vectors of the batch arena: at most 4 block states + the current one + 3 pinned + the one being written
-@@ -322,9 +329,10 @@ impl Arena {
+@@ -322,9 +332,12 @@ impl Arena {
          let fin = take(E); let finc = take(E); let fout = take(E);
          let rlog = take(NEXP); let sel = take(2 * TOPK); let sel_log = take(64 * 16); let act = take(TOPK * FF);
          let part = take(NH * max_split * (HD + 2));
 +        let q1q = take(NH * HD); let q1r = take(NH * NREL);
++        let slogits = take((MAX_SPEC + 1) * vocab_pad);
++        let samax = take((MAX_SPEC + 1) * 2 * 256);
          let logits = take(vocab_pad);
          let amax = take(2 * 256);
 -        Arena { q, gate, k, v, rel, sink, kdyn, vdyn, attn_g, inp, msg, cin, ctrlg, ssp, cat, fin, finc, fout, rlog, sel, sel_log, act, part, logits, amax, total: o }
-+        Arena { q, gate, k, v, rel, sink, kdyn, vdyn, attn_g, inp, msg, cin, ctrlg, ssp, cat, fin, finc, fout, rlog, sel, sel_log, act, part, q1q, q1r, logits, amax, total: o }
++        Arena { q, gate, k, v, rel, sink, kdyn, vdyn, attn_g, inp, msg, cin, ctrlg, ssp, cat, fin, finc, fout, rlog, sel, sel_log, act, part, q1q, q1r, slogits, samax, logits, amax, total: o }
      }
      pub fn vec(i: usize) -> u32 { (i * E) as u32 }
  }
-@@ -345,7 +353,7 @@ impl VecAlloc {
+@@ -345,12 +358,12 @@ impl VecAlloc {
  pub struct Engine {
      pub g: Gguf,
      pub gpu: Gpu,
@@ -271,7 +292,13 @@ index c96fa17..a3d0d47 100644
      /// activations: the small decode arena, followed by the batch (prefill) arena while a prefill needs one
      act: std::cell::RefCell<Buf>,
      /// K/V cache (fp16). Sliding-window layers keep exactly their window (a ring of EXT keys per slot), full-attention
-@@ -371,6 +379,8 @@ pub struct Engine {
+     /// layers every key. Both buffers are sized to the context and grow with it.
+-    kv_swa: std::cell::RefCell<Buf>, kv_full: std::cell::RefCell<Buf>, swa_cap: std::cell::Cell<usize>, full_cap: std::cell::Cell<usize>,
++    kv_swa: std::cell::RefCell<Buf>, kv_full: std::cell::RefCell<Buf>, cs_hist: Buf, swa_cap: std::cell::Cell<usize>, full_cap: std::cell::Cell<usize>,
+     /// per slot: (is sliding-window, index among the slots of its kind)
+     slot_kind: Vec<(bool, usize)>,
+     tier: Option<Tier>,
+@@ -371,6 +384,8 @@ pub struct Engine {
      eps: f32, log_alpha: f32, log_floor: f32, situ_beta: f32, situ_lbeta: f32, wscale: f32, pub softcap: f32,
  }
  
@@ -280,7 +307,7 @@ index c96fa17..a3d0d47 100644
  fn slot_of(pass: usize, ip: usize) -> usize {
      if pass == 0 || !(LOOP_START..LOOP_END).contains(&ip) { ip } else { N_PHYS + (pass - 1) * (LOOP_END - LOOP_START) + (ip - LOOP_START) }
  }
-@@ -381,6 +391,10 @@ impl Engine {
+@@ -381,6 +396,10 @@ impl Engine {
      pub fn load_with(path: &str, max_ctx: usize, kv8: bool) -> Engine {
          let t0 = std::time::Instant::now();
          let g = Gguf::open(path).expect("open gguf");
@@ -291,7 +318,7 @@ index c96fa17..a3d0d47 100644
          let arch = match &g.kv["general.architecture"] { Value::S(s) => s.clone(), _ => String::new() };
          assert_eq!(arch, "inkling2_loop", "unsupported architecture {arch}");
          let a = |k: &str| format!("inkling2_loop.{k}");
-@@ -431,9 +445,9 @@ impl Engine {
+@@ -431,9 +450,9 @@ impl Engine {
                  dn: qw(&g, &n("ffn_down_exps.weight")),
              };
              assert!(layer.swa == (layer.attn_norm >= 0));
@@ -304,7 +331,7 @@ index c96fa17..a3d0d47 100644
              assert!(layer.wv.ty == T_Q4_K || layer.wv.ty == T_Q6_K);
              layers.push(layer);
          }
-@@ -456,13 +470,50 @@ impl Engine {
+@@ -456,13 +475,50 @@ impl Engine {
          let output = qw(&g, "output.weight");
          assert_eq!(tok_embd.ty, T_Q4_K);
          assert_eq!(output.ty, T_Q6_K);
@@ -357,16 +384,26 @@ index c96fa17..a3d0d47 100644
          pb.data.extend(std::iter::repeat(0u8).take(128 * NREL * 4));   // k_attn_h reads up to 95 rows past a relative-bias table
          let pbuf = gpu.buffer_with(&pb.data);
  
-@@ -511,7 +562,7 @@ impl Engine {
+@@ -486,6 +542,7 @@ impl Engine {
+         let kv_swa = gpu.buffer(n_swa * 2 * NKV * cap0 * HD * kvb);
+         let kv_full = gpu.buffer(n_full * 2 * NKV * cap0 * HD * kvb);
+         let cs = gpu.buffer(N_SLOT * NCH * 3 * 4);
++        let cs_hist = gpu.buffer(N_SLOT * (MAX_SPEC + 1) * NCH * 3 * 4);
+         let toks = gpu.buffer((max_ctx + 8) * 4);
+         let ctr = gpu.buffer(4096 * 4);
+         eprintln!("[inkling] loaded {} ({:.1} GiB mapped, {:.1} MiB params) in {:.2?}",
+@@ -511,8 +568,8 @@ impl Engine {
              situ_lbeta: g.f(&a("activation.situ_linear_beta")) as f32,
              wscale: g.f(&a("expert_weights_scale")) as f32,
              softcap: g.f(&a("final_logit_softcapping")) as f32,
 -            g, gpu, w, pb: pbuf, act: std::cell::RefCell::new(act), kv_swa: std::cell::RefCell::new(kv_swa), kv_full: std::cell::RefCell::new(kv_full),
+-            swa_cap: std::cell::Cell::new(cap0), full_cap: std::cell::Cell::new(cap0), slot_kind, tier, qcap: RefCell::new(None), prune: RefCell::new(None), cs, toks, ctr, layers, loops, tok_embd, tok_norm, output, output_norm, output_res_query,
 +            g, gpu, w, w2, wsplit, w2_map, pb: pbuf, act: std::cell::RefCell::new(act), kv_swa: std::cell::RefCell::new(kv_swa), kv_full: std::cell::RefCell::new(kv_full),
-             swa_cap: std::cell::Cell::new(cap0), full_cap: std::cell::Cell::new(cap0), slot_kind, tier, qcap: RefCell::new(None), prune: RefCell::new(None), cs, toks, ctr, layers, loops, tok_embd, tok_norm, output, output_norm, output_res_query,
++            swa_cap: std::cell::Cell::new(cap0), full_cap: std::cell::Cell::new(cap0), slot_kind, tier, qcap: RefCell::new(None), prune: RefCell::new(None), cs, cs_hist, toks, ctr, layers, loops, tok_embd, tok_norm, output, output_norm, output_res_query,
              ar, kv8, kvb, ba: Default::default(), chunk, tensor: std::env::var("INK_NO_TENSOR").is_err(),
              hgemm: std::env::var("INK_NO_HGEMM").is_err() && std::env::var("INK_NO_TENSOR").is_err(),
-@@ -529,7 +580,17 @@ impl Engine {
+             sep_comb: std::env::var("INK_FUSE_COMB").is_err(), sep_topk: std::env::var("INK_SEP_TOPK").is_ok(),
+@@ -529,7 +586,17 @@ impl Engine {
              eprintln!("[inkling] unexpected tensor accumulator layout on this GPU/OS: using the slower prefill path");
              eng.hgemm = false;
          }
@@ -385,7 +422,7 @@ index c96fa17..a3d0d47 100644
          eng
      }
  
-@@ -1145,6 +1206,12 @@ impl Engine {
+@@ -1145,6 +1212,12 @@ impl Engine {
      pub fn reset(&self) {
          self.tier_reset();
          unsafe { std::ptr::write_bytes(self.cs.contents().as_ptr() as *mut u8, 0, self.cs.length()); }
@@ -398,7 +435,7 @@ index c96fa17..a3d0d47 100644
      }
  
      pub fn set_tokens(&self, start: usize, toks: &[u32]) {
-@@ -1212,6 +1279,327 @@ impl Engine {
+@@ -1212,7 +1285,338 @@ impl Engine {
          }
          true
      }
@@ -724,9 +761,20 @@ index c96fa17..a3d0d47 100644
 +    }
 +
      pub fn token_at(&self, i: usize) -> u32 { unsafe { *(self.toks.contents().as_ptr() as *const i32).add(i) as u32 } }
++    pub fn restore_cs(&self, row: usize) {
++        assert!(row <= MAX_SPEC);
++        let cb = self.gpu.cmd();
++        let e = Enc::new(&cb);
++        self.bind(&e);
++        let a = CsRollArgs { row: row as u32, rows: (MAX_SPEC + 1) as u32, nch: NCH as u32, nslots: N_SLOT as u32 };
++        self.go(&e, C_KVPREP, "k_cs_restore", &a, (N_SLOT, 1, 1), 256);
++        e.end(); cb.commit(); cb.waitUntilCompleted();
++    }
++
      pub fn logits(&self) -> &[f32] {
          unsafe { std::slice::from_raw_parts((self.act.borrow().contents().as_ptr() as *const f32).add(self.ar.logits as usize), self.n_vocab) }
-@@ -1316,6 +1704,28 @@ impl Engine {
+     }
+@@ -1316,6 +1720,28 @@ impl Engine {
          eprintln!("[inkling] warmed {:.1} GiB of weights in {:.0?}", self.g.file_len as f64 / (1u64 << 30) as f64, t0.elapsed());
      }
  
@@ -755,7 +803,7 @@ index c96fa17..a3d0d47 100644
      /// raw GPU read bandwidth over the mapped weights
      pub fn bw_weights(&self) {
          #[repr(C)] #[derive(Clone, Copy)]
-@@ -1353,7 +1763,7 @@ impl Engine {
+@@ -1353,7 +1779,7 @@ impl Engine {
                          *a.add(sel as usize + TOPK + k) = 0.125; } }
                      let ld = &self.layers[l];
                      let ma = MoeArgs { sel_off: sel, x_off: Arena::vec(1), act_off: ar.act, out_off: Arena::vec(2), res_off: Arena::vec(3) as i32,
@@ -764,13 +812,14 @@ index c96fa17..a3d0d47 100644
                          dn_lo: ld.dn.off as u32, dn_hi: (ld.dn.off >> 32) as u32, dn_expert_bytes: ld.dn.expert_bytes as u32, dn_row_bytes: ld.dn.row_bytes,
                          dn_type: ld.dn.ty, beta: 4.0, lbeta: 25.0, cs_off: 0, convw_off: ld.ffn_post_conv, ..Default::default() };
                      e.pso(&self.gpu.pso(which));
-@@ -1541,12 +1951,12 @@ impl Engine {
+@@ -1541,12 +1967,12 @@ impl Engine {
      }
  
      fn bind(&self, e: &Enc) {
 -        e.buf(&self.w, 0, 0); e.buf(&self.pb, 0, 1); e.buf(&self.act.borrow(), 0, 2); e.buf(&self.kv_swa.borrow(), 0, 3); e.buf(&self.cs, 0, 4); e.buf(&self.toks, 0, 6);
+-        e.buf(&self.ctr, 0, 7);
 +        e.buf(&self.w, 0, 0); e.buf(&self.w2, 0, 8); e.buf(&self.pb, 0, 1); e.buf(&self.act.borrow(), 0, 2); e.buf(&self.kv_swa.borrow(), 0, 3); e.buf(&self.cs, 0, 4); e.buf(&self.toks, 0, 6);
-         e.buf(&self.ctr, 0, 7);
++        e.buf(&self.ctr, 0, 7); e.buf(&self.cs_hist, 0, 9);
      }
  
      fn seg(w: &QW, in_off: u32, out_off: u32) -> Seg {
@@ -779,7 +828,7 @@ index c96fa17..a3d0d47 100644
          Seg { w_lo: w.off as u32, w_hi: (w.off >> 32) as u32, row_bytes: w.row_bytes, wtype: w.ty, nrows: w.rows, k: w.k,
                in_off, in2_off: -1, norm_off: -1, ss_off: -1, ss_n: 0, out_off, ..Default::default() }
      }
-@@ -1575,7 +1985,7 @@ impl Engine {
+@@ -1575,7 +2001,7 @@ impl Engine {
      fn mix(&self, e: &Enc, cls: u32, jobs: &[MixJob]) { self.mix_t(e, cls, jobs, 1); }
      fn mix_t(&self, e: &Enc, cls: u32, jobs: &[MixJob], t: usize) {
          if self.skip.get() & (1 << cls) != 0 { return; }
@@ -788,7 +837,7 @@ index c96fa17..a3d0d47 100644
              // independent jobs run concurrently (no barrier between them)
              for j in jobs {
                  let j = MixJob { ntok: t as u32, ..*j };
-@@ -1633,21 +2043,40 @@ impl Engine {
+@@ -1633,21 +2059,40 @@ impl Engine {
      fn encode_step_cx(&self, cx: &mut Cx, pos: usize, logits: bool, argmax: bool) {
          let e = &cx.e;
          self.bind(e);
@@ -831,7 +880,7 @@ index c96fa17..a3d0d47 100644
              if pass > 0 { cur = prelude; blocks = prelude_blocks.clone(); }
              let msg = if pass > 0 { Some(bank) } else { None };
              let pinned: Vec<usize> = { let mut p = vec![prelude]; if pass > 0 { p.push(bank.0); p.push(bank.1); } p };
-@@ -1726,8 +2155,41 @@ impl Engine {
+@@ -1726,8 +2171,41 @@ impl Engine {
              kconv_w: l.k_conv, vconv_w: l.v_conv, qclip_w: l.q_clip, relclip_w: l.rel_clip, relbias_w: l.rel_bias, tau,
              ctr: 0, gate_off: ar.gate, out_off: ar.attn_g, gstr: kcap * HD as u32, istr: HD as u32, ..Default::default()
          };
@@ -853,9 +902,9 @@ index c96fa17..a3d0d47 100644
 +                log_alpha: self.log_alpha, log_floor: self.log_floor, is_full: (!l.swa) as u32, kpos0,
 +            };
 +            self.go(e, C_KVPREP, "k_kvprep_b", &kp, (1, NKV, 1), 128);
-+            let su = StateArgs { x_off: ar.k, ldx: (NKV * HD) as u32, cs_off: cs_slot, nch: (NKV * HD) as u32, t: 1, pad: [0; 3] };
++            let su = StateArgs { x_off: ar.k, ldx: (NKV * HD) as u32, cs_off: cs_slot, nch: (NKV * HD) as u32, t: 1, hist_off: 0, hist_stride: 0, pad: 0 };
 +            self.go(e, C_KVPREP, "k_state_upd", &su, (NKV * HD / 256, 1, 1), 256);
-+            let su = StateArgs { x_off: ar.v, ldx: (NKV * HD) as u32, cs_off: cs_slot + (NKV * HD * 3) as u32, nch: (NKV * HD) as u32, t: 1, pad: [0; 3] };
++            let su = StateArgs { x_off: ar.v, ldx: (NKV * HD) as u32, cs_off: cs_slot + (NKV * HD * 3) as u32, nch: (NKV * HD) as u32, t: 1, hist_off: 0, hist_stride: 0, pad: 0 };
 +            self.go(e, C_KVPREP, "k_state_upd", &su, (NKV * HD / 256, 1, 1), 256);
 +            let kps = Self::split_kps(nkeys);
 +            nsplit = nkeys.div_ceil(kps);
@@ -875,7 +924,7 @@ index c96fa17..a3d0d47 100644
              // disk tier: the keys older than the hot ring come from the file (staged in chunks, each its own dispatch writing
              // its share of the split partials); the hot ring is one more dispatch and also stores this token's K/V
              let t = self.tier.as_ref().unwrap();
-@@ -1778,8 +2240,8 @@ impl Engine {
+@@ -1778,8 +2256,8 @@ impl Engine {
              self.go(e, C_ATTN, "k_attn", &aa, (nsplit, NKV, 1), 128);
          }
          let e = &cx.e;
@@ -886,7 +935,7 @@ index c96fa17..a3d0d47 100644
              self.go(e, C_COMB, "k_attn_combine", &ca, (NH, 1, 1), 128);
          }
          // ---- output projection + post-conv (+ residual unless this layer starts a new block)
-@@ -1815,7 +2277,7 @@ impl Engine {
+@@ -1815,7 +2293,7 @@ impl Engine {
          let ma = MoeArgs {
              logits_off: ar.rlog, bias_off: l.exp_bias, sel_off: sel, x_off,
              norm_off: -1, ss_off: -1, ss_n: 0, eps: self.eps,
@@ -895,7 +944,7 @@ index c96fa17..a3d0d47 100644
              act_off: ar.act, wscale: self.wscale, beta: self.situ_beta, lbeta: self.situ_lbeta,
              dn_lo: l.dn.off as u32, dn_hi: (l.dn.off >> 32) as u32, dn_expert_bytes: l.dn.expert_bytes as u32, dn_row_bytes: l.dn.row_bytes,
              dn_type: l.dn.ty, out_off: Arena::vec(out), res_off: Arena::vec(mid) as i32, cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32,
-@@ -1830,6 +2292,15 @@ impl Engine {
+@@ -1830,6 +2308,15 @@ impl Engine {
  
      // ======================================================================== batched prefill
      fn gemm(&self, e: &Enc, cls: u32, segs: &[GSeg], t: usize) {
@@ -911,7 +960,7 @@ index c96fa17..a3d0d47 100644
          let mut a = GemmArgs { nseg: segs.len() as u32, t: t as u32, ..Default::default() };
          let mut tiles = 0u32;
          for (i, sg) in segs.iter().enumerate() { a.seg[i] = *sg; a.seg[i].tile_start = tiles; tiles += sg.nrows.div_ceil(64); }
-@@ -1929,7 +2400,8 @@ impl Engine {
+@@ -1929,7 +2416,8 @@ impl Engine {
          let prelude = cur;
          let prelude_blocks = blocks.clone();
          let mut bank = (0usize, 0usize);
@@ -921,10 +970,65 @@ index c96fa17..a3d0d47 100644
              if pass > 0 { cur = prelude; blocks = prelude_blocks.clone(); }
              let msg = if pass > 0 { Some(bank) } else { None };
              let pinned: Vec<usize> = { let mut p = vec![prelude]; if pass > 0 { p.push(bank.0); p.push(bank.1); } p };
-@@ -2071,8 +2543,23 @@ impl Engine {
+@@ -1937,6 +2425,31 @@ impl Engine {
+             bank = (blocks[prelude_blocks.len() + 1], cur);
+         }
+         for ip in LOOP_END..N_PHYS { cur = self.layer_b(&e, p0, t, ip, ip, cur, &mut blocks, None, &mut va, &[], trim[ip]); }
++        if std::env::var("INK_SPEC").is_ok() && t <= MAX_SPEC + 1 {
++            // logits and argmax for every row of the verification batch
++            let ar = self.ar;
++            // the output depth mix for every verification row, then one LM head over the batch
++            let mut st: Vec<u32> = blocks.iter().map(|&v| b.vec(v)).collect();
++            st.push(b.vec(cur));
++            let jm = self.mix_job_off(&st, self.output_res_query as i32, 1, &[b.fin], &[self.output_norm as i32], E as u32);
++            self.mix_t(&e, C_OMIX, &[jm], t);
++            let (log_off, part_base) = if t == 1 {
++                self.mv(&e, C_LMHEAD, &[Self::seg(&self.output, b.fin, ar.logits)]);
++                (ar.logits, ar.amax)
++            } else {
++                for r in 0..t {
++                    self.mv(&e, C_LMHEAD, &[Self::seg(&self.output, b.fin + (r * E) as u32, ar.slogits + (r * self.output.rows as usize) as u32)]);
++                }
++                (ar.slogits, ar.samax)
++            };
++            let nparts = 128u32;
++            for r in 0..t {
++                let am = ArgmaxArgs { logits_off: log_off + (r * self.output.rows as usize) as u32, n: self.n_vocab as u32,
++                                      part_off: part_base + (r * 2 * nparts as usize) as u32, nparts, out_index: (p0 + r + 1) as u32, pad: [0; 3] };
++                self.go(&e, C_ARGMAX, "k_argmax1", &am, (nparts as usize, 1, 1), 1024);
++                self.go(&e, C_ARGMAX, "k_argmax2", &am, (1, 1, 1), 32);
++            }
++        }
+         if logits {
+             let ar = self.ar;
+             let last = ((t - 1) * E) as u32;
+@@ -1963,6 +2476,8 @@ impl Engine {
+         let vo = |i: usize| b.vec(i);
+         let ctl = msg.map(|_| &self.loops[ip - LOOP_START]);
+         let cs_slot = (slot * NCH * 3) as u32;
++        let hist_base = (slot * (MAX_SPEC + 1) * NCH * 3) as u32;
++        let hist_stride = if std::env::var("INK_SPEC").is_ok() && t <= MAX_SPEC + 1 { (NCH * 3) as u32 } else { 0 };
+         let tt = t as u32;
+         let es = E as u32;
+         let hatt = self.hgemm;      // fp16 path: k_attn_h, half q / gate, router on the fp16 FFN input
+@@ -2058,9 +2573,9 @@ impl Engine {
+             self.bind_kv(e, false);
+         }
+         if l.swa { kcopy(t.min(EXT), p0 + t - t.min(EXT), 1); }
+-        let su = StateArgs { x_off: b.k, ldx: (NKV * HD) as u32, cs_off: cs_slot, nch: (NKV * HD) as u32, t: tt, pad: [0; 3] };
++        let su = StateArgs { x_off: b.k, ldx: (NKV * HD) as u32, cs_off: cs_slot, nch: (NKV * HD) as u32, t: tt, hist_off: hist_base, hist_stride, pad: 0 };
+         self.go(e, C_KVPREP, "k_state_upd", &su, (NKV * HD / 256, 1, 1), 256);
+-        let su = StateArgs { x_off: b.v, ldx: (NKV * HD) as u32, cs_off: cs_slot + (NKV * HD * 3) as u32, nch: (NKV * HD) as u32, t: tt, pad: [0; 3] };
++        let su = StateArgs { x_off: b.v, ldx: (NKV * HD) as u32, cs_off: cs_slot + (NKV * HD * 3) as u32, nch: (NKV * HD) as u32, t: tt, hist_off: hist_base + (NKV * HD * 3) as u32, hist_stride, pad: 0 };
+         self.go(e, C_KVPREP, "k_state_upd", &su, (NKV * HD / 256, 1, 1), 256);
+         // ---- attention (causal, query-tiled)
+         let aa = AttnBArgs { t: tt, p0: p0 as u32, ring: 0, cap, k_base: pk, v_base: pv,
+@@ -2071,8 +2586,23 @@ impl Engine {
                                   gate_off: sh(b.gate, if qgh { NH * HD / 2 } else { NH * HD }), out_off: sh(b.agh, NH * HD / 2), ghalf: qgh as u32, ..aa };
              self.go(e, C_ATTN, "k_attn_h", &ah, (n.div_ceil(32), NH, 1), 256);
          }
+-        else if self.tensor { self.go(e, C_ATTN, "k_attn_bt", &aa, (t.div_ceil(32), NH, 1), 256); }
+-        else { self.go(e, C_ATTN, "k_attn_b", &aa, (t.div_ceil(8), NKV, 1), 128); }
 +        else if t == 1 && std::env::var("INK_QATTN").is_ok() {
 +            let nkeys = if l.swa { (p0 + 1).min(EXT) } else { p0 + 1 };
 +            let kps = Self::split_kps(nkeys);
@@ -940,13 +1044,21 @@ index c96fa17..a3d0d47 100644
 +            self.go(e, C_COMB, "k_attn_combine", &ca, (NH, 1, 1), 128);
 +        }
 +        else if t == 1 && std::env::var("INK_ATTN1").is_ok() { self.go(e, C_ATTN, "k_attn_b1", &aa, (1, NKV, 1), 128); }
-         else if self.tensor { self.go(e, C_ATTN, "k_attn_bt", &aa, (t.div_ceil(32), NH, 1), 256); }
--        else { self.go(e, C_ATTN, "k_attn_b", &aa, (t.div_ceil(8), NKV, 1), 128); }
++        else if self.tensor && !(std::env::var("INK_SPEC").is_ok() && t <= MAX_SPEC + 1) { self.go(e, C_ATTN, "k_attn_bt", &aa, (t.div_ceil(32), NH, 1), 256); }
 +        else { self.go(e, C_ATTN, "k_attn_b8", &aa, (t.div_ceil(8), NKV, 1), 128); }
          // ---- output projection + post-conv (+ residual)
          if self.hgemm {
              if !hatt { self.tohalf(e, C_WO, b.attn_g, NH * HD, b.agh, NH * HD, NH * HD, t, None); e.barrier(); }
-@@ -2112,6 +2599,22 @@ impl Engine {
+@@ -2087,7 +2617,7 @@ impl Engine {
+         let cv = ConvBArgs { y_off: sh(b.wo_y, E), ldy: es, res_off: sh(vo(cur), E), out_off: sh(vo(mid), E), cs_off: cs_slot + (2 * NKV * HD * 3) as u32,
+                              convw_off: l.attn_post_conv, has_res: (!block_start) as u32, pad: 0 };
+         self.go(e, C_WOPOST, "k_postconv_b", &cv, (E / 256, n, 1), 256);
+-        let su = StateArgs { x_off: b.wo_y, ldx: es, cs_off: cs_slot + (2 * NKV * HD * 3) as u32, nch: es, t: tt, pad: [0; 3] };
++        let su = StateArgs { x_off: b.wo_y, ldx: es, cs_off: cs_slot + (2 * NKV * HD * 3) as u32, nch: es, t: tt, hist_off: hist_base + (2 * NKV * HD * 3) as u32, hist_stride, pad: 0 };
+         self.go(e, C_WOPOST, "k_state_upd", &su, (E / 256, 1, 1), 256);
+         if block_start { blocks.push(cur); }
+         // ---- FFN input
+@@ -2112,6 +2642,22 @@ impl Engine {
          else { self.gemm(e, C_ROUTER, &[rs], n); }
          let ta = TopkBArgs { logits_off: b.rlog, bias_off: l.exp_bias, sel_off: b.sel, t: nn_, wscale: self.wscale, pad: [0; 3] };
          self.go(e, C_TOPK, "k_topk_b", &ta, (n, 1, 1), 32);
@@ -969,6 +1081,15 @@ index c96fa17..a3d0d47 100644
          let tile = 32usize;
          if self.hgemm {
              let ra = Route3Args { sel_off: b.sel, t: nn_, perm_off: b.perm, inv_off: b.inv, aw_off: b.aw, ind_off: b.ind, gu_y: (FF / 32) as u32,
+@@ -2175,7 +2721,7 @@ impl Engine {
+         let cv = ConvBArgs { y_off: sh(b.ffn_y, E), ldy: es, res_off: sh(vo(mid), E), out_off: sh(vo(out), E), cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32,
+                              convw_off: l.ffn_post_conv, has_res: 1, pad: 0 };
+         self.go(e, C_FFNPOST, "k_postconv_b", &cv, (E / 256, n, 1), 256);
+-        let su = StateArgs { x_off: b.ffn_y, ldx: es, cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32, nch: es, t: tt, pad: [0; 3] };
++        let su = StateArgs { x_off: b.ffn_y, ldx: es, cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32, nch: es, t: tt, hist_off: hist_base + ((2 * NKV * HD + E) * 3) as u32, hist_stride, pad: 0 };
+         self.go(e, C_FFNPOST, "k_state_upd", &su, (E / 256, 1, 1), 256);
+         out
+     }
 diff --git a/src/gguf.rs b/src/gguf.rs
 index ceb08c5..20e587d 100644
 --- a/src/gguf.rs
@@ -1483,7 +1604,7 @@ index 80d1314..55c70d8 100644
      #[inline] pub fn pso(&self, p: &Pso) { self.e.setComputePipelineState(p); }
      #[inline] pub fn buf(&self, b: &Buf, off: usize, idx: usize) { unsafe { self.e.setBuffer_offset_atIndex(Some(b), off, idx); } }
 diff --git a/src/prefill.metal b/src/prefill.metal
-index c0b729c..b4c8ef7 100644
+index c0b729c..5f3ca8d 100644
 --- a/src/prefill.metal
 +++ b/src/prefill.metal
 @@ -39,6 +39,37 @@ inline void deq16(device const uchar * row, uint wtype, uint k0, thread half * o
@@ -1560,7 +1681,55 @@ index c0b729c..b4c8ef7 100644
      const uint xt = tid / 4, xk = (tid % 4) * 8;
      const bool xvalid = xt < cnt;
      const uint arow = as0 + min(xt, cnt - 1);
-@@ -501,11 +532,11 @@ kernel void k_kvprep_b(device const uchar * PB [[buffer(1)]], device float * A [
+@@ -396,12 +427,27 @@ kernel void k_postconv_b(device const uchar * PB [[buffer(1)]], device float * A
+ }
+ 
+ // ---- conv-state update after a chunk: state <- last 3 raw inputs. grid (nch/256), 256 threads
+-struct StateArgs { uint x_off, ldx, cs_off, nch, T, pad0, pad1, pad2; };
+-kernel void k_state_upd(device float * A [[buffer(2)]], device float * CS [[buffer(4)]], constant StateArgs & a [[buffer(5)]],
++struct StateArgs { uint x_off, ldx, cs_off, nch, T, hist_off, hist_stride, pad; };
++kernel void k_state_upd(device float * A [[buffer(2)]], device float * CS [[buffer(4)]],
++                        device float * H [[buffer(9)]], constant StateArgs & a [[buffer(5)]],
+                         uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
+     const uint c = tg * 256 + tid;
+     if (c >= a.nch) return;
+     device float * h = CS + a.cs_off + c * 3;
++    const float h0 = h[0], h1 = h[1], h2 = h[2];
++    float x[8];
++    for (uint j = 0; j < a.T && j < 8; j++) x[j] = A[a.x_off + j * a.ldx + c];
++    // optional per-token history of the whole conv state, for speculative rollback
++    if (a.hist_stride != 0) {
++        for (uint j = 0; j < a.T; j++) {
++            float s0, s1, s2;
++            if (j == 0) { s0 = h1; s1 = h2; s2 = x[0]; }
++            else if (j == 1) { s0 = h2; s1 = x[0]; s2 = x[1]; }
++            else { s0 = x[j - 2]; s1 = x[j - 1]; s2 = x[j]; }
++            device float * d = H + a.hist_off + j * a.hist_stride + c * 3;
++            d[0] = s0; d[1] = s1; d[2] = s2;
++        }
++    }
+     float v[3];
+     for (int j = 0; j < 3; j++) {   // new h[j] = seq[T + j] where seq = [h0 h1 h2 x0 .. x_{T-1}]
+         const int s = int(a.T) + j;
+@@ -410,6 +456,17 @@ kernel void k_state_upd(device float * A [[buffer(2)]], device float * CS [[buff
+     h[0] = v[0]; h[1] = v[1]; h[2] = v[2];
+ }
+ 
++struct CsRollArgs { uint row, rows, nch, nslots; };
++kernel void k_cs_restore(device float * CS [[buffer(4)]], device const float * H [[buffer(9)]], constant CsRollArgs & a [[buffer(5)]],
++                         uint slot [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
++    if (slot >= a.nslots) return;
++    for (uint c = tid; c < a.nch; c += 256) {
++        device const float * s = H + ((slot * a.rows + a.row) * a.nch + c) * 3;
++        device float * d = CS + (slot * a.nch + c) * 3;
++        d[0] = s[0]; d[1] = s[1]; d[2] = s[2];
++    }
++}
++
+ // ---- K/V row copies between a sliding-window ring (KV, cap keys per group) and the linear prefill scratch (in the arena A).
+ // The persistent cache of a sliding-window layer holds exactly its window; a prefill batch attends through a scratch copy
+ // [window history | batch keys] and afterwards leaves the last window of keys in the ring. grid (n, NKV), 32 threads.
+@@ -501,11 +558,11 @@ kernel void k_kvprep_b(device const uchar * PB [[buffer(1)]], device float * A [
  
  // ---- batched causal attention: TG = (8-token query tile, kv group g) -> 24 query rows. 128 threads.
  // keys are read from the KV cache (chunk keys already written). sink = zero logit (init m=0, l=1).
@@ -1573,7 +1742,7 @@ index c0b729c..b4c8ef7 100644
  kernel void k_attn_b(device const uchar * PB [[buffer(1)]], device float * A [[buffer(2)]], device kv_t * KV [[buffer(3)]],
                       constant AttnBArgs & a [[buffer(5)]],
                       uint2 tgp [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
-@@ -600,7 +631,7 @@ typedef mpp::tensor_ops::matmul2d<
+@@ -600,7 +657,7 @@ typedef mpp::tensor_ops::matmul2d<
      mpp::tensor_ops::matmul2d_descriptor(GM_BN, GM_BM, GM_BK, false, true, false, mpp::tensor_ops::matmul2d_descriptor::mode::multiply_accumulate),
      execution_simdgroups<4>> GemmOp;
  
@@ -1582,7 +1751,7 @@ index c0b729c..b4c8ef7 100644
                       constant GemmArgs & args [[buffer(5)]],
                       uint2 tgp [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
      threadgroup half sa[GM_BM * GM_BK];
-@@ -611,7 +642,7 @@ kernel void k_gemm_t(device const uchar * W [[buffer(0)]], device const uchar *
+@@ -611,7 +668,7 @@ kernel void k_gemm_t(device const uchar * W [[buffer(0)]], device const uchar *
      constant GSeg & S = args.seg[si];
      const uint r0 = (tgp.x - S.tile_start) * GM_BM, t0 = tgp.y * GM_BN;
      const uint T = args.T, K = S.K;
@@ -1591,7 +1760,7 @@ index c0b729c..b4c8ef7 100644
      const uint wr = tid / 2, wh = tid % 2;
      const uint xt = tid / 4, xk = (tid % 4) * 8;
      const bool wvalid = r0 + wr < S.nrows, xvalid = t0 + xt < T;
-@@ -645,7 +676,7 @@ kernel void k_gemm_t(device const uchar * W [[buffer(0)]], device const uchar *
+@@ -645,7 +702,7 @@ kernel void k_gemm_t(device const uchar * W [[buffer(0)]], device const uchar *
      }
  }
  
@@ -1600,7 +1769,7 @@ index c0b729c..b4c8ef7 100644
                           uint2 tgp [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]]) {
      threadgroup half sa[GM_BM * GM_BK];
      threadgroup half sb[GM_BN * GM_BK];
-@@ -659,7 +690,7 @@ kernel void k_moe_gemm_t(device const uchar * W [[buffer(0)]], device float * A
+@@ -659,7 +716,7 @@ kernel void k_moe_gemm_t(device const uchar * W [[buffer(0)]], device float * A
      uint row;
      if (a.situ) row = (wr < 32) ? tgp.x * 32 + wr : FF + tgp.x * 32 + (wr - 32);
      else row = tgp.x * GM_BM + wr;
@@ -1609,7 +1778,7 @@ index c0b729c..b4c8ef7 100644
      const uint xt = tid / 4, xk = (tid % 4) * 8;
      const bool xvalid = xt < cnt;
      const uint arow = as0 + min(xt, cnt - 1);
-@@ -1139,7 +1170,7 @@ inline void wstage(device const uchar * wr, uint wtype, uint k0, uint hp, thread
+@@ -1139,7 +1196,7 @@ inline void wstage(device const uchar * wr, uint wtype, uint k0, uint hp, thread
  struct HSeg { uint w_lo, w_hi, row_bytes, wtype, nrows, K, tile_start, xh_off, out_off, ldo, wsrc, hout; };   // hout: half output [T][ldo]
  struct GemmHArgs { uint nseg, T, pad0, pad1; HSeg seg[10]; };
  template <int NSG>
@@ -1618,7 +1787,7 @@ index c0b729c..b4c8ef7 100644
                        constant GemmHArgs & args [[buffer(5)]], uint2 tgq [[threadgroup_position_in_grid]],
                        ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
      threadgroup half sa[2][HB_M * HB_K];
-@@ -1156,7 +1187,7 @@ kernel void k_gemm_sg(device const uchar * W [[buffer(0)]], device const uchar *
+@@ -1156,7 +1213,7 @@ kernel void k_gemm_sg(device const uchar * W [[buffer(0)]], device const uchar *
      auto cT = mm.template get_destination_cooperative_tensor<decltype(tX), decltype(tA0), float>();
      const bool wact = tid < 128;
      const uint widx = tid * 16, hp = (widx % HB_K) / 16;
@@ -1627,7 +1796,7 @@ index c0b729c..b4c8ef7 100644
      WHead wh; half4 wv[4];
      if (wact) { wstage(wr, S.wtype, 0, hp, wh, wv); for (int i = 0; i < 4; i++) ((threadgroup half4 *) (sa[0] + widx))[i] = wv[i]; }
      threadgroup_barrier(mem_flags::mem_threadgroup);
-@@ -1182,8 +1213,8 @@ kernel void k_gemm_sg(device const uchar * W [[buffer(0)]], device const uchar *
+@@ -1182,8 +1239,8 @@ kernel void k_gemm_sg(device const uchar * W [[buffer(0)]], device const uchar *
      auto tC = tensor(A + S.out_off + (ulong) t0 * S.ldo + r0, dextents<int32_t, 2>(min(HB_M, (int) (S.nrows - r0)), nt), array<int, 2>({1, (int) S.ldo}));
      cT.store(tC);
  }
@@ -1638,7 +1807,7 @@ index c0b729c..b4c8ef7 100644
  
  // grouped MoE GEMM (contiguous half rows per tile: gathered gate_up input / act rows). grid (tiles, column blocks).
  // situ=1: rows = 32 gate + 32 up of column block y; SiTU * routing weight in registers -> half act [A][FF]. situ=0: half out [A][ldo].
-@@ -1192,7 +1223,7 @@ struct MoeGemmHArgs {
+@@ -1192,7 +1249,7 @@ struct MoeGemmHArgs {
      uint tiles_off, ntiles_off, out_off, ldo, situ, aw_off; float beta, lbeta;
  };
  template <int NSG>
@@ -1647,7 +1816,7 @@ index c0b729c..b4c8ef7 100644
                       uint2 tgq [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]], ushort sg [[simdgroup_index_in_threadgroup]]) {
      threadgroup half sa[2][HB_M * HB_K];
      const uint cb = tgq.y;
-@@ -1210,7 +1241,7 @@ kernel void k_moe_sg(device const uchar * W [[buffer(0)]], device float * A [[bu
+@@ -1210,7 +1267,7 @@ kernel void k_moe_sg(device const uchar * W [[buffer(0)]], device float * A [[bu
      const bool wact = tid < 128;
      const uint widx = tid * 16, rr = widx / HB_K, hp = (widx % HB_K) / 16;
      const uint wrow = a.situ ? ((rr < 32) ? cb * 32 + rr : FF + cb * 32 + (rr - 32)) : cb * HB_M + rr;
@@ -1656,7 +1825,7 @@ index c0b729c..b4c8ef7 100644
      WHead wh; half4 wv[4];
      if (wact) { wstage(wr, a.wtype, 0, hp, wh, wv); for (int i = 0; i < 4; i++) ((threadgroup half4 *) (sa[0] + widx))[i] = wv[i]; }
      threadgroup_barrier(mem_flags::mem_threadgroup);
-@@ -1246,8 +1277,10 @@ kernel void k_moe_sg(device const uchar * W [[buffer(0)]], device float * A [[bu
+@@ -1246,8 +1303,10 @@ kernel void k_moe_sg(device const uchar * W [[buffer(0)]], device float * A [[bu
          }
      }
  }
@@ -1670,7 +1839,7 @@ index c0b729c..b4c8ef7 100644
  // ---- loop controllers, gain/forget GEMM with the apply fused into the epilogue (fp16 path).
  // TG = (128-token tile, job, 32-channel block): rows = 32 gain + 32 forget rows of the block, K = 64 (the controller state g, half).
 diff --git a/src/session.rs b/src/session.rs
-index c92982e..bb837ee 100644
+index c92982e..8cb74dc 100644
 --- a/src/session.rs
 +++ b/src/session.rs
 @@ -16,6 +16,7 @@ pub struct Session<'a> {
@@ -1724,33 +1893,71 @@ index c92982e..bb837ee 100644
          self.stats.prompt_tokens += all.len();
          self.stats.prompt_time += t0.elapsed();
          self.eng.token_at(end)
-@@ -73,6 +90,34 @@ impl<'a> Session<'a> {
+@@ -73,6 +90,72 @@ impl<'a> Session<'a> {
          let eos = self.tk.eos;
          eng.release_batch();      // the prefill arena is not needed while generating
          let mut tok = if sampler.greedy() { first } else { sampler.sample(eng.logits()) };
 +        if std::env::var("INK_PREFILL_DECODE").is_ok() {
 +            let mut n = 1usize;
 +            let eos = self.tk.eos;
++            let spec = std::env::var("INK_SPEC").is_ok() && sampler.greedy();
 +            let log = std::env::var("INK_DRAFT_LOG").is_ok();
 +            let (mut hits, mut tries) = (0usize, 0usize);
 +            self.hist.push(tok);
 +            let mut stop = tok == eos || !on_token(tok) || n >= max || self.ctx_left() < 2;
 +            while !stop {
-+                let draft = if log { ngram(&self.hist) } else { None };
-+                eng.set_tokens(self.n_past, &[tok]);
-+                eng.gen_reserve(self.n_past);
-+                eng.ensure_batch(1);
-+                let cb = eng.gpu.cmd();
-+                eng.encode_prefill(&cb, self.n_past, 1, true, true);
-+                cb.commit(); cb.waitUntilCompleted();
-+                self.n_past += 1;
-+                tok = eng.token_at(self.n_past);
-+                self.hist.push(tok);
-+                if let Some(d) = draft { tries += 1; if d == tok { hits += 1; } }
-+                n += 1;
-+                stop = tok == eos || !on_token(tok) || n >= max || self.ctx_left() < 2;
++                if spec {
++                    let room = max.saturating_sub(n);
++                    if room == 0 { break; }
++                    let mut draft = if std::env::var("INK_NO_DRAFT").is_ok() { Vec::new() } else { ngram_draft(&self.hist, 4.min(room.saturating_sub(1))) };
++                    if draft.len() + 1 > self.ctx_left().saturating_sub(1) {
++                        draft.truncate(self.ctx_left().saturating_sub(2));
++                    }
++                    let t = 1 + draft.len();
++                    let mut inputs = Vec::with_capacity(t);
++                    inputs.push(tok);
++                    inputs.extend_from_slice(&draft);
++                    eng.set_tokens(self.n_past, &inputs);
++                    eng.gen_reserve(self.n_past + t);
++                    eng.ensure_batch(t);
++                    let cb = eng.gpu.cmd();
++                    eng.encode_prefill(&cb, self.n_past, t, false, false);
++                    cb.commit(); cb.waitUntilCompleted();
++                    let mut q = 0usize;
++                    while q < draft.len() && eng.token_at(self.n_past + q + 1) == draft[q] { q += 1; }
++                    let mut outs = Vec::with_capacity(q + 1);
++                    for r in 0..=q { outs.push(eng.token_at(self.n_past + r + 1)); }
++                    if q < draft.len() { eng.restore_cs(q); }
++                    self.n_past += q + 1;
++                    for &o in &outs {
++                        self.hist.push(o);
++                        n += 1;
++                        if o == eos || !on_token(o) || n >= max || self.ctx_left() < 2 { stop = true; }
++                    }
++                    tok = *outs.last().unwrap();
++                    if log { tries += draft.len(); hits += q; }
++                } else {
++                    let draft = if log { ngram(&self.hist) } else { None };
++                    eng.set_tokens(self.n_past, &[tok]);
++                    eng.gen_reserve(self.n_past);
++                    eng.ensure_batch(1);
++                    let cb = eng.gpu.cmd();
++                    eng.encode_prefill(&cb, self.n_past, 1, true, true);
++                    cb.commit(); cb.waitUntilCompleted();
++                    self.n_past += 1;
++                    tok = eng.token_at(self.n_past);
++                    self.hist.push(tok);
++                    if let Some(d) = draft { tries += 1; if d == tok { hits += 1; } }
++                    n += 1;
++                    stop = tok == eos || !on_token(tok) || n >= max || self.ctx_left() < 2;
++                }
 +            }
 +            if log { eprintln!("[inkling] ngram draft {hits}/{tries}"); }
++            if let Ok(path) = std::env::var("INK_DUMP_HIST") {
++                let mut bytes = Vec::with_capacity(self.hist.len() * 4);
++                for t in &self.hist { bytes.extend_from_slice(&t.to_le_bytes()); }
++                std::fs::write(path, bytes).ok();
++            }
 +            self.pending = Some(tok);
 +            self.stats.gen_tokens += n;
 +            self.stats.gen_time += t0.elapsed();
@@ -1759,20 +1966,28 @@ index c92982e..bb837ee 100644
          let mut n = 1usize;
          let mut stop = tok == eos || !on_token(tok) || n >= max || self.ctx_left() < 2;
          if sampler.greedy() {
-@@ -170,3 +215,14 @@ impl Renderer {
+@@ -170,3 +253,22 @@ impl Renderer {
          let _ = out.flush();
      }
  }
 +
 +fn ngram(h: &[u32]) -> Option<u32> {
++    ngram_draft(h, 1).first().copied()
++}
++
++fn ngram_draft(h: &[u32], max: usize) -> Vec<u32> {
++    if max == 0 { return Vec::new(); }
 +    for l in (2..=16).rev() {
 +        if h.len() <= l { continue; }
 +        let suf = &h[h.len() - l..];
 +        for i in (0..h.len() - l).rev() {
-+            if &h[i..i + l] == suf && i + l < h.len() { return Some(h[i + l]); }
++            if &h[i..i + l] == suf && i + l < h.len() {
++                let e = (i + l + max).min(h.len());
++                return h[i + l..e].to_vec();
++            }
 +        }
 +    }
-+    None
++    Vec::new()
 +}
 diff --git a/tools/ref_logits.cpp b/tools/ref_logits.cpp
 index 1e847fa..ad7d738 100644
