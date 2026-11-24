@@ -216,11 +216,33 @@ are 1.9× llama.cpp decode. Ported to this M1 Pro:
   dispatch, zeroed activations, zeroed atomic counters, a resident 8.2 GiB
   Metal weight copy, fixed expert selection and separate top-k. Prefill
   attention is deterministic and exact.
-* A correct single-query decode attention over the KV ring (rather than
-  re-running the query-tiled prefill kernel) is the remaining work.
+* **Single-query KV-ring decode attention (`k_attn_q1`) is implemented**:
+  split-K over the persistent ring, four warps per split, one key per four
+  lanes, online softmax in registers, deterministic `[m,l,o]` partials and the
+  existing split combine. It is correct against the prefill oracle (greedy
+  prefix matches at 5.6k).
+* **Correct 64k result: 12.26 t/s** (65 532 tokens, `INK_QATTN=1
+  INK_PREFILL_DECODE=1 INK_MV_G1=0 INK_DECODE_MOE=1 INK_WARM_AFTER=1
+  INK_SPLITS=128`, 3 loop passes). Warm-after matters: cold weights gave
+  8-9 t/s, and the host was noisy (`mediaanalysisd` ~50 % CPU).
+* **The ceiling is not attention**: skipping `k_attn_q1` and its combine reads
+  **15.56 t/s** at the same depth; skipping attention plus combine still leaves
+  **15.23**. The 64k KV read itself is ~2.35 GB/token, so a perfect f16
+  attention still costs ≥11 ms at 200 GB/s. The remaining headroom is the
+  3-pass loop stack, not the kernel.
+* **A 2-loop-pass speed mode reaches 15.26 t/s** (`INK_PASSES=2`) but the
+  greedy output diverges from the 3-pass model (it leaves the `!pip install`
+  continuation), so it is not the same model. 3 passes remains the default.
+* Tiling K through threadgroup memory to fix strided reads made q1 slower
+  (10.8 t/s); the L1 already hides the stride. AQT=1 prefill attention, 8-bit
+  K/V and 32/64/256 split counts were all measured and none beat the 4-lane
+  q1 at 3 passes.
 
-So the fork proves the pipeline and **17.3 t/s short-context**, but **15 t/s at
-64k is still not met**; llama.cpp remains 14.1 t/s at 64k.
+So the fork is at **12.26 t/s at 64k with the exact 3-pass model**, against
+**3.44 t/s** before q1. **15 t/s at 64k is only reached by dropping a loop
+pass**, which changes the model; the exact path is bounded by the 15.56 t/s
+attention-free stack. This is a hardware/stack ceiling on 16 GB, not a
+remaining attention bug.
 
 ### Fleet shape: 4 × 16k (IQ2_XXS, q8 KV, ub512, `FLEET=1`)
 
