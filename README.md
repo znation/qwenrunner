@@ -2,13 +2,15 @@
 
 A local inference stack for **Inkling 2 Mini** on **this Mac: M1 Pro, 16 GB
 unified memory, 16-core GPU**. It runs **llama.cpp (Metal)** from a pinned
-source build with **UD-IQ2_XXS** weights, **two slots at 64k context**, q8_0 KV.
+source build with **UD-IQ2_XXS** weights, **one slot at 64k context** (or two),
+q8_0 KV.
 
 The previous branch tuned Qwen3.8-Flash-Next / Qwen3.8-27B for an M5 Max with
 128 GB. None of that carries over: Flash-Next is 83.6 GB, the 27B builds are
 9-16 GB before KV, and this machine's Metal working set is 12.7 GB. Inkling 2
 Mini is a 26.4B/5.4B-active looped MoE; at IQ2_XXS it is **7.89 GiB**, which
-leaves room for 2 × 64k of KV.
+leaves room for a 64k slot; the second slot trades per-stream speed for
+aggregate throughput.
 
 ## Result
 
@@ -17,19 +19,22 @@ Measured on this machine, one engine at a time, with the harnesses in
 
 | shape | decode per stream | aggregate | cold 4k TTFT | cached TTFT |
 |---|---:|---:|---:|---:|
-| **2 × 64k, q8 KV, ub64 (default)** | **9.6 t/s** | **19.4 t/s** | 165 s (2 at once) | 1.03 s |
-| 2 × 64k, q4 KV, ub128 (`KV=q4_0`) | 9.3 t/s | 18.7 t/s | **136 s** (2 at once) | **0.54 s** |
+| **1 × 64k, q8 KV, ub128 (default)** | **14.1 t/s** | 14.1 t/s | 67 s | **0.34 s** |
+| 2 × 64k, q8 KV, ub64 (`NP=2`) | 9.6 t/s | **19.4 t/s** | 165 s (2 at once) | 1.03 s |
+| 2 × 64k, q4 KV, ub128 (`NP=2 KV=q4_0`) | 9.3 t/s | 18.7 t/s | **136 s** (2 at once) | 0.54 s |
 | 2 × 64k, q8 KV, ub128, 4 CPU expert layers | 5.5 t/s | 11.2 t/s | 355 s (2 at once) | 1.04 s |
 | 2 × 64k, Q2_K_XL weights, q4 KV, ub128 (`QUALITY=1 KV=q4_0`) | 9.1 t/s | 18.4 t/s | 146 s (2 at once) | 0.60 s |
 | 4 × 16k, q8 KV, ub512 (`FLEET=1`) | 6.3 t/s | **25.4 t/s** | 153-243 s (4 at once) | 1.25 s |
-| 1 × 64k, q8 KV, ub128 | starts; not fleet-benched | — | — | — |
 
-The default meets the 64k/slot requirement with two live sessions and full
-q8 KV precision. It does **9.6 t/s per stream, 19.4 t/s aggregate**. `FLEET=1`
-is 31% faster in aggregate but caps context at 16k.
+The default is the fastest **single stream at 64k**: **14.1 t/s end to end**
+against the harness. The engine's own timing for the same 4k depth is
+**15.3 t/s**; the rest is HTTP/detokenization. Two slots raise aggregate to
+19.4 t/s but each stream drops to 9.6. `FLEET=1` reaches 25.4 t/s aggregate
+at 16k per slot.
 
 Single-stream microbenchmark at shallow depth, same model: **15.9 t/s** at
 depth 0, 14.8 at 4k, 13.1 at 8k; prefill 126 t/s at 512 tokens, 94 t/s at 8k.
+The M1 IQ2_XXS matvec sweep added 4.6% to decode (14.66 → 15.34 t/s).
 
 ## Hardware
 
@@ -90,15 +95,15 @@ context is `NP * CTX`.
 
 | lever | setting | evidence |
 |---|---|---|
-| engine | **llama.cpp** pinned `4af4bb6` | only tested engine that loads Inkling 2 Mini and holds a 64k prompt with two slots. LAMQ (MLX) is faster on a 34-token prompt (16.1 vs ~12 t/s), drops to 2.4 t/s at 4k and OOMs at 8k; its server handles one request at a time and returns 503 while busy |
+| engine | **llama.cpp** pinned `4af4bb6`, M1 matvec constants | only tested engine that loads Inkling 2 Mini and holds a 64k prompt with a correct output. Strata SQ-10 is faster (19.9 t/s) but clamps to 12k context; erisinky is faster at 64k (24.4 t/s) but produces degenerate output on M1; LAMQ OOMs at 8k. See "Engine experiments" below |
 | weights | **UD-IQ2_XXS, 7.89 GiB** | Q2_K_XL (8.50 GiB) measures the same decode at 4×16k (15.55 vs 15.87 t/s) and has better Unsloth KLD (0.0595 vs 0.0726) / top-1 (91.6% vs 90.6%). At 2×64k it starts with q8 KV but OOMs during two concurrent 4k prefills; with q4 KV + ub128 it runs at 18.4 t/s aggregate (5% below IQ2) and prefills 12% faster. IQ1_S saves only 0.25 GiB |
-| slots × context | **2 × 65536** | the required shape. 2×64k q8 with ub128 OOMs; ub64 fits. 1×64k fits with ub128; 4×64k does not fit at any ubatch tried |
-| ubatch | **64** | 2×64k + q8 KV needs ub64 for the graph compute buffer. q4 KV halves the cache and fits ub128; that prefills 18% faster and decodes 4% slower |
-| KV type | **q8_0** | q8+ub64 (19.4 t/s) beats q4+ub128 (18.7 t/s) in aggregate and keeps full KV precision; q4 is the cold-prefill choice and is required for Q2_K_XL at this shape |
+| slots × context | **1 × 65536** | per-stream default: 14.1 t/s. Two slots at 64k need ub64 and decode 9.6 t/s each (19.4 aggregate); 1×64k with ub128 is the fastest correct single stream. 4×64k does not fit |
+| ubatch | **128** (1 slot) | 1×64k q8 fits ub128. Two slots at 64k need ub64 for the graph compute buffer; q4 KV halves the cache and allows ub128 there |
+| KV type | **q8_0** | full KV precision at 64k and 14.1 t/s. q4 is only for 2×64k cold-prefill (18.7 aggregate, 0.54 s cached) and for Q2_K_XL at that shape |
 | flash attention | **on** | required for the quantized KV cache |
 | prompt cache | `-cram 0 --no-cache-idle-slots` | on 16 GB the 8 GiB default competes with the weights. Idle slots keep their KV in place instead of snapshotting to RAM and dropping it |
 | checkpoints | `-ctxcp 1` | the default 32 multiplies SWA state per slot |
-| CPU MoE | **off** | `-ncmoe 4` is free at 15.9 t/s on one stream but costs ~40% aggregate at 2×64k (11.2 vs 19.4) |
+| CPU MoE | **off** | `-ncmoe 4` measured 14.25 vs 14.22 t/s at 1×64k, and costs ~40% aggregate at 2×64k (11.2 vs 19.4) |
 | f16 KV / FA off | not used | f16 at 8k measured 14.45 vs 13.08 t/s but does not fit the required shape; q8 needs FA |
 
 **Not carried over from the M5 branch:** Splash (no Inkling support, closed
@@ -113,6 +118,23 @@ shipped `Inkling-2-Mini` drafter GGUFs do not load: the newer one has a
 N-gram speculation was measured on a copy-heavy prompt: 14.3-14.8 t/s against
 14.9 baseline, so it is off. No Metal MTP drafter exists for the looped
 architecture yet.
+
+## Engine experiments
+
+Three other engines were measured on this machine; none displaces the default
+because of context or correctness.
+
+| engine | best per-stream | context | result |
+|---|---:|---|---|
+| **llama.cpp IQ2_XXS (default)** | **14.1 t/s** | 64k | correct, ships |
+| Strata 0.1.67, native SQ-10, DSpark | **19.9 t/s** | **12,288 max** | engine auto-clamps 64k to 12,288 with q4 KV and one slot (3,776 with int8/two slots); SQ-10 weights are 9.75 GiB and 64k KV is 2.8 GiB, over the 11.84 GiB working set. Its GGUF path allocates a 15 GiB arena for IQ2 and OOMs |
+| erisinky (Rust + Metal, forked) | **24.4 t/s at 64k** | 64k | **wrong output on M1**: 54.8 t/s at short context, 40.4 at 4k, 29.9 at 23k, 24.4 at 64k, prefill 1,555 t/s; but every prompt decodes degenerate tokens (`!!!`) with greedy and sampling, split and single buffer, warmed and paged, batched and token-by-token prefill. Its kernels are validated on M5; the M1 tensor-accumulator layout warning is where it diverges. Rejected |
+| LAMQ 8.9 GB + DSpark | 16.1 t/s short, 2.4 at 4k | OOM at 8k | one request at a time, no long prompt |
+
+Strata is the fastest correct engine on this Mac but cannot hold the required
+context. erisinky is the fastest at 64k but not numerically correct on M1.
+Getting **15 t/s at 64k** would need one of those two fixed: an M1-correct
+erisinky prefill/decode path, or a Strata pack below ~9 GiB.
 
 ## Clients
 
@@ -140,13 +162,14 @@ fixture is not on this machine. Full table and caveats in
 | shape | result |
 |---|---|
 | decode, 1 stream, 0 / 4k / 8k depth | 15.87 / 14.80 / 13.08 t/s |
+| decode, 1 × 64k stream, wire, 4k depth | **14.1 t/s** (15.3 engine timing) |
 | decode, 2 × 64k streams, warm prefix | 19.4 t/s aggregate, 9.6 per stream |
 | decode, 4 × 16k streams, warm prefix | 25.4 t/s aggregate, 6.3 per stream |
 | prefill, pp512 / pp2048 / pp8192 (ub512) | 125.6 / 106.5 / 94.0 t/s |
-| TTFT, 4k cold, 2×64k default | 165 s |
-| TTFT, 4k cached, 2×64k default | 1.03 s |
+| TTFT, 4k cold / cached, 1×64k default | 67 s / 0.34 s |
+| TTFT, 4k cold / cached, 2×64k | 165 s / 1.03 s |
 | 62,970-token prompt, 2×64k q8 ub64 | **1570.6 s cold / 2.02 s cached**, no OOM |
-| memory | 7.89 GiB weights + ~1 GiB compute + 2 × ~1.1 GiB q8 KV |
+| memory | 7.89 GiB weights + ~1 GiB compute + 1 × ~1.1 GiB q8 KV at 64k (2.2 GiB for two slots) |
 
 ## Harnesses
 
@@ -179,9 +202,10 @@ GGML_METAL_PATH_RESOURCES=$HOME/opt/llama-cpp/build/bin \
   at 2k tokens but 42.2 t/s at 57k, so a full 62,970-token cold prompt took
   **1570.6 s (26 min)**. The same prompt again took 2.02 s from the prefix
   cache. This is the dominant cost for long sessions.
-* **2 × 64k is the configured ceiling.** 1 × 64k fits with q8/ub128. 4 × 64k
-  was not attempted because 2 × 64k q8 already needs ub64 and 4 × 32k OOMs
-  even at ub256; expect it not to fit.
+* **One correct 64k stream tops out at 14.1 t/s wire (15.3 engine timing).**
+  The two engines that beat 15 t/s on this Mac fail the requirement: Strata is
+  clamped to 12k, erisinky outputs garbage on M1. 2 × 64k is the practical
+  ceiling (4 × 64k was not attempted; 4 × 32k OOMs at ub256).
 * **No quality evaluation was run.** The quant comparison uses Unsloth's
   published KLD/top-1 table, not task scores on this machine.
 * **The host was not quiet.** Other user apps were running; runs were

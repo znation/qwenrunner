@@ -35,6 +35,16 @@ git checkout -q -f FETCH_HEAD
 # built without Xcode. Idempotent if the line is already patched.
 sed -i '' 's/ggml-metal-lib ALL/ggml-metal-lib/' ggml/src/ggml-metal/CMakeLists.txt
 
+# M1 matvec tuning for the IQ2_XXS MoE path. Swept at d=4096, 64 tokens:
+#   nr0/nsg   tg t/s
+#   4/2       14.66   (upstream)
+#   8/2       15.12
+#   8/4       15.14-15.34  <- kept
+#   16/2      15.03
+#   4/4       14.67
+# Prefill is unchanged (~82 t/s at 512 tokens + 4k depth).
+sed -i '' -E 's/#define N_R0_IQ2_XXS [0-9]+/#define N_R0_IQ2_XXS 8/; s/#define N_SG_IQ2_XXS [0-9]+/#define N_SG_IQ2_XXS 4/' ggml/src/ggml-metal/ggml-metal-impl.h
+
 cmake -B build \
   -DCMAKE_BUILD_TYPE=Release \
   -DGGML_METAL=ON \

@@ -115,6 +115,68 @@ Wire TTFT at 8k×1: 63.1 s for a 4k prompt (server chat template), 121.0 s for
 7.5k; the same prompts resume from cache in 1.25 s and 0.41 s. Prefill, not
 decode, decides cold-turn latency on this machine.
 
+### Per-stream push (2026-11-24)
+
+The requirement is 15 t/s per stream at 64k. The 64k default reaches **14.1 t/s
+wire / 15.3 t/s engine timing**. Two faster engines were measured and fail on
+context or correctness.
+
+**llama.cpp matvec tuning (M1, IQ2_XXS).** Swept `N_R0_IQ2_XXS` / `N_SG_IQ2_XXS`
+in `ggml-metal-impl.h`, rebuilt, `llama-bench -n 64 -d 4096 -ub 128`:
+
+| nr0 / nsg | tg t/s |
+|---|---:|
+| 4 / 2 (upstream) | 14.66 |
+| 8 / 2 | 15.12 |
+| **8 / 4 (kept)** | **15.14-15.34** |
+| 16 / 2 | 15.03 |
+| 16 / 1 | 14.93 |
+| 8 / 1 | 14.92 |
+| 4 / 4 | 14.67 |
+
+Pipeline variants on the tuned kernel: `-t 6` 15.37, `-t 8` 15.34, `-t 4`
+14.84, `--poll 100` 15.20, `-nopo 1` 15.35, `-lm mlock` 14.74 (worse).
+Prefill is unchanged (~82 t/s pp512 @ d4096). Wire, 1×64k, q8, ub128:
+**14.1 t/s** (rep 2, 126 tok / 8.86 s), cold 4k TTFT 66.6 s, cached 0.34 s.
+
+**Strata 0.1.67, native SQ-10 pack, DSpark.** Officially supported for a 16 GB
+Mac. At 2k context: **19.9 t/s per stream** (128 tok / 6.39 s), cold TTFT
+14.5 s, cached 0.10 s. The engine sizes the KV from the working set and clamps
+the requested 64k:
+
+| launch | auto context | KV |
+|---|---:|---:|
+| `--context 64k --kv int8 --parallel 2` (default) | 3,776 | 556 MiB |
+| `--context 64k --kv q4_0 --parallel 1` | **12,288** | 544 MiB |
+
+SQ-10 weights are 9.75 GiB; 64k q4 KV is ~2.8 GiB, over the 11.84 GiB working
+set. The GGUF path (UD-IQ2_XXS) allocates a **15.00 GiB arena** and OOMs even
+at 4k. Strata is the fastest correct engine here, but cannot meet 64k.
+
+**erisinky (forked Rust + Metal engine).** With the 8.9 GiB Metal buffer limit
+worked around by splitting the zero-copy weight mapping at a tensor boundary,
+it runs and reports:
+
+| context | prefill | decode |
+|---|---:|---:|
+| 26 tokens | 517 t/s | 54.8 t/s |
+| 5,628 | 403 t/s | 40.4 t/s |
+| 32,324 | 1,030 t/s | 29.9 t/s |
+| 62,985 | 1,556 t/s | 24.4 t/s |
+
+But **every prompt decodes degenerate tokens** (`!!!`, or random tokens with
+sampling). Reproduced with the split and with a single clamped buffer; with
+`INK_NO_WARM` and with each buffer warmed; with batched prefill and with
+token-by-token prefill through the decode kernels; greedy and sampled. The
+engine logs `unexpected tensor accumulator layout on this GPU/OS: using the
+slower prefill path`; its kernels are validated on M5, and M1 is where the
+numbers diverge. Rejected: fast and 64k-capable, but not numerically correct
+on this machine.
+
+Conclusion: **14.1 t/s wire (15.3 engine timing) is the correct 64k ceiling
+here.** 15 t/s needs an M1-correct erisinky kernel path or a Strata pack below
+~9 GiB.
+
 ### Fleet shape: 4 × 16k (IQ2_XXS, q8 KV, ub512, `FLEET=1`)
 
 This is the highest aggregate shape measured, not the default. It is here

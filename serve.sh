@@ -14,19 +14,23 @@
 # Shapes measured at 64k/slot (q8_0 KV unless noted, ubatch as shown):
 #
 #   slots x ctx   ub    kv     agg decode   per stream   cold 4k TTFT   cached
+#   1 x 64k      128    q8     14.1 t/s     14.1 t/s     67 s            0.34 s   <- default
 #   2 x 64k       64    q8     19.4 t/s     9.6 t/s      165 s           1.03 s
 #   2 x 64k      128    q4     18.7 t/s     9.3 t/s      136 s           0.54 s
 #   2 x 64k      128    q4*    18.4 t/s     9.1 t/s      146 s           0.60 s   (* Q2_K_XL weights)
 #   2 x 64k      128    q8      OOM (graph compute buffer + KV)
 #   2 x 64k      128    q8*    11.2 t/s     5.5 t/s      355 s           1.04 s   (* -ncmoe 4)
-#   1 x 64k      128    q8     starts; not fleet-benched
 #   4 x 16k      512    q8     25.4 t/s     6.3 t/s      153-243 s (4 at once) 1.25 s
 #
-# Default: 2 x 64k, q8 KV, ub 64. It is the fastest 64k shape with full-
-# precision KV and two live sessions. q4 KV is 4% slower in aggregate but
-# prefills 18% faster; use KV=q4_0 if cold prompt latency matters more.
-# FLEET=1 gives the 4 x 16k, ub 512 shape: 25.4 t/s aggregate, but only 16k
-# per slot.
+# Default: 1 x 64k, q8 KV, ub 128. One stream is 14.1 t/s end to end; two
+# streams share the GPU and each drops to 9.6 while aggregate rises to 19.4.
+# Use NP=2 when aggregate throughput matters; use NP=1 for the fastest single
+# stream. q4 KV prefills faster (2 x 64k only); FLEET=1 gives 4 x 16k.
+#
+# The only engines that beat 14.1 t/s per stream on this Mac do not satisfy
+# 64k: Strata SQ-10 reaches 19.9 t/s but its engine clamps the context to
+# 12,288 (q4 KV, one slot); erisinky reaches 24-40 t/s at 64k but produces
+# degenerate output on M1 (its kernels are validated on M5). See RESULTS.md.
 #
 # Why the other flags:
 #   * IQ2_XXS is 7.89 GiB. Q2_K_XL is 8.50 GiB with better KLD/top-1 (Unsloth
@@ -41,9 +45,9 @@
 #
 # Env:
 #   MODEL     weights (default IQ2_XXS below)
-#   NP        slots (default 2)
+#   NP        slots (default 1)
 #   CTX       context per slot (default 65536). Total is NP*CTX.
-#   UB        physical ubatch (default 64; 128 needs KV=q4_0 at 64k)
+#   UB        physical ubatch (default 128 for 1 slot; 2 slots at 64k need 64)
 #   KV        KV cache type (default q8_0; q4_0 fits ub128 at 64k)
 #   NCMOE     expert layers kept on CPU (default 0; 4 lets q8+ub128 start,
 #             but costs ~40% aggregate on this shape)
@@ -64,9 +68,9 @@ LLAMA_DIR="${LLAMA_DIR:-$HOME/opt/llama-cpp}"
 BIN="${LLAMA_BIN:-$LLAMA_DIR/build/bin/llama-server}"
 
 MODEL="${MODEL:-$HOME/opt/inkling/Inkling-2-Mini-UD-IQ2_XXS.gguf}"
-NP="${NP:-2}"
+NP="${NP:-1}"
 CTX="${CTX:-65536}"
-UB="${UB:-64}"
+UB="${UB:-128}"
 KV="${KV:-q8_0}"
 NCMOE="${NCMOE:-0}"
 CACHE_RAM="${CACHE_RAM:-0}"
@@ -83,7 +87,7 @@ fi
 PORT="${PORT:-8090}"
 HOST="${HOST:-127.0.0.1}"
 ALIAS="${ALIAS:-Inkling-2-Mini}"
-THREADS="${THREADS:-8}"
+THREADS="${THREADS:-6}"
 CTXCP="${CTXCP:-1}"
 LOG_DIR="${LOG_DIR:-$ROOT/logs}"
 mkdir -p "$LOG_DIR"
