@@ -1,0 +1,4 @@
+{"label": "base", "rep": 0, "base_vram": 1447, "load1": 3.20703125, "text": " def fibonacci(n):\n if n <= 1:\n return n\n return fibonacci(n-1) + fibonacci(n-2)\nThis function uses recursion to calculate the n-th Fibonacci number. It returns 0 for n=0 and 1 for n=1, and for larger n, it sums the two preceding Fibonacci numbers. The function is simple but inefficient for large n due to repeated", "prompt_n": 966, "pp": 18.41, "tg": 5.61, "peak_vram": 4894, "peak_gtt": 716, "buf": []}
+{"label": "new", "rep": 0, "base_vram": 1508, "load1": 18.0791015625, "error": "not healthy, exit=1", "peak_vram": 5550, "peak_gtt": 1089, "buf": []}
+{"label": "loop2", "rep": 0, "base_vram": 1641, "load1": 29.404296875, "error": "not healthy, exit=1", "peak_vram": 5535, "peak_gtt": 216, "buf": []}
+{"label": "loop3ub32", "rep": 0, "base_vram": 1637, "load1": 29.6123046875, "error": "not healthy, exit=1", "peak_vram": 5593, "peak_gtt": 186, "buf": []}

@@ -2071,7 +2071,8 @@ concurrent requests on a 64k pool.
   is the scheduler reserving GPU copies of the looped layers' experts (12 ×
   546 MiB ≈ 6.4 GiB, matching the ubatch-independent floor); the flag's
   effect is measured, that mechanism is inferred.
-* **Shipped: dense only, one 64k slot (`-np 1`, 64k per agent required).**
+* **Shipped then: dense only, one 64k slot (`-np 1`, 64k per agent
+  required); superseded by the looped-layer ladder in "Vega clocks" below.**
   At np2/64k dense-only is ~10 % slower in np2 wall time than two looped
   layers but leaves ~1960 MiB under the 5500 cap instead of ~870.
   `serve.sh` runs pure CPU instead when `VRAM used + footprint + 600 > CAP` at
@@ -2106,3 +2107,87 @@ concurrent requests on a 64k pool.
   usable: unrelated jobs raised loadavg to 34-43. The desktop also grew ~2 GB
   meanwhile and system VRAM peaked at 5423 MiB, 77 under the cap, so the
   launch-time check does not protect against later desktop growth.
+
+### Inkling 2 Mini: DSpark speculation **[contended]**
+
+Measured 2026-11-24, not wired into `serve.sh`. Drafter: the official
+`mtp.safetensors`, converted with draft PR #32218 (`9f57b445`,
+`convert_hf_to_gguf.py --dspark`; only `unembed` and `embed_norm` were
+fetched from the 19.5 GB target) and quantized to Q8_0 (404 MB) and Q4_0
+(220 MB). Same build with and without the drafter, one 64k slot, ub 64, cap
+5500, temperature 0, 160 tokens, server restarted per sample. Driver
+`scripts/bench_inkling_dspark.py` (as run; its paths point at the deleted
+`third_party/dspark`), rows `results/inkling_dspark_paired.jsonl`. An earlier
+block-ordered attempt is `results/inkling_dspark_contended.jsonl`. Another
+job was loading the CPU and GPU, so each row carries the CPU cores other
+processes used (in brackets). The second round was stopped part way.
+
+| task | CPU Q8 drafter, n-max 3, gen t/s | no drafter, gen t/s | accepted / drafted |
+|---|---|---|---|
+| explain | 4.94 (0.3) | 6.05 (0.3) | 75 / 246 |
+| code | 3.65 (7.0), 6.97 (2.5) | 3.35 (5.5), 2.19 (7.6) | 100 / 177 |
+| edit | 6.27 (2.3), 6.85 (4.4) | 5.55 (4.7), 4.19 (5.1) | 101 / 174 |
+
+* **Explain is the only clean pair: -18 %** (n-max 2: 5.07). Code and edit
+  are probably faster but have no clean pair; the acceptance seen and a step
+  of ~395 ms against ~165 ms per plain token predict ~7 t/s, not 8.
+* **VRAM:** system peaks were 5429-5558 MiB with the drafter on the CPU and
+  5121-5264 without. The arm labelled `q8n2gpu` (actually the **Q4_0**
+  drafter on the Vega) failed 5/5. Three CPU-drafter runs also lost the
+  server, one at a sampled peak of 4930; causes not confirmed.
+* Output diverged from the control at temperature 0 in most runs, as early as
+  character 35; not verified to be benign.
+* Also tried at 64k (`results/inkling_vega_t8.jsonl`, rep 1 only): two and
+  three looped layers' experts on the Vega were killed at the cap. The newer
+  tree without a drafter measured 6.08 gen / 24.7 prompt, same as the pin.
+
+### Inkling 2 Mini: Vega clocks **[clean]**
+
+Measured 2026-11-24 on the pin, one 64k slot, t8, q4_0 KV, cap 5500, other
+jobs paused (foreign CPU <= 0.35 cores in every row), desktop 1128-1247 MiB.
+Prompt: 4000 characters of `data/ppl_corpus.txt` (966 tokens); generation:
+128 tokens from "Once upon a time", temperature 0. Driver
+`scripts/probe_vega_clocks.py`, rows `results/inkling_vega_clocks*.jsonl`,
+GPU temperature and CPU clocks in the `.temps` files.
+
+**At the default `auto` DPM the Vega never leaves its lowest clocks** while
+generating: `pp_dpm_sclk` averaged 852-864 MHz (max 1200) and
+`pp_dpm_mclk` 168-280 MHz (max 786). The work comes in short bursts between
+CPU expert matmuls, so the governor never ramps. Forcing
+`power_dpm_force_performance_level` to `high` (root, resets at boot) holds
+1200 / 786:
+
+| layers : ubatch (looped layers' experts on the Vega) | runs | gen t/s | prompt t/s | peak system VRAM |
+|---|---:|---|---|---:|
+| `auto` DPM, 0 : 64 (quietest runs, foreign 0.3-0.8) | 2 | 6.10, 6.09 | 25.4, 26.4 | 4262-5141 |
+| `high`, 0 : 64 | 7 | 7.50-7.75 | 28.2-29.8 | 3868-3987 |
+| `high`, 0 : 64, `--poll 100` | 3 | 7.59-7.69 | 28.4-29.0 | 3868 |
+| `high`, 0 : 96 | 2 | 7.57, 7.51 | 29.4, 29.5 | 4429 |
+| `high`, 1 : 64 | 2 | 7.70, 7.82 | 29.9, 29.8 | 4534 |
+| `high`, 1 : 128 | 2 | 7.81, 7.83 | 32.1, 32.1 | 5402 |
+| `high`, **2 : 32** | 2 | 8.01, 7.97 | 28.7, 28.4 | 4665 |
+| `high`, **2 : 64** | 4 | 7.92-8.02 | 31.6-31.8 | 5081 |
+| `high`, 2 : 96 | 2 | killed at the cap, 2/2 | | 5519 |
+| `high`, 3 : 32 | 2 | 8.25, 8.24 | 30.3, 30.3 | 5212 |
+
+* **Forced clocks: +25 % generation** (6.1 -> 7.6) at the same config. The
+  `auto` rows were not fully quiet and have no same-session control, so the
+  size of the gain is approximate; its direction is not in doubt.
+* **Looped layers add ~5 % (two) to ~9 % (three)** at high clocks. Each
+  layer's experts cost 547 MiB. Before the clock change they were tested
+  only at 32k slots (6.49 vs 6.22); at 64k with a 1.6 GiB desktop they did
+  not fit (`results/inkling_vega_t8.jsonl`).
+* **Heat:** GPU peaked at 57 C. CPU clocks averaged 3.2-3.6 GHz with
+  13-23 % of 2 s samples averaging under 1.5 GHz, which includes idle gaps
+  between runs; a sustained (20-30 min) run is not measured.
+* **Shipped:** `serve.sh` takes the first rung of `LOOP_LADDER`
+  (`2:64 2:32 1:64 0:64 0:32`) whose footprint (the formula above
+  + 547 per layer; 2:32 -> 3451, measured 3418) fits with the 600 MiB
+  reserve, else pure CPU. At the measured 1128 MiB desktop that is 2:32:
+  checked through `./serve.sh`, 8.5 t/s on 128 tokens from a 4-token prompt,
+  4544 MiB system VRAM. 2:64 needs a desktop under ~1030 MiB. 3:32 is left
+  out (288 MiB under the cap at a 1247 desktop). `LOOP_LAYERS=` /
+  `UBATCH=` pin a rung; `serve.sh` prints a note when DPM is not `high`.
+* The first `loop1`/`loop2` rows in `_high2.jsonl` are marked `invalid`:
+  `-ot` came after `-cmoe` (the first matching override wins), so they ran
+  the plain config.

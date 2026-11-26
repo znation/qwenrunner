@@ -20,10 +20,18 @@ rest follows the eGPU: with the 1070 attached, `-ngl 99` puts the non-expert
 weights (1.26 GiB) on it (`-dev CUDA0`, uncapped, drives no display; the
 Vega stays desktop-only) — **unmeasured on the 1070**, verify on first
 attach. Without the eGPU those same dense weights go on the Vega
-(`-dev Vulkan0 -ngl 99 -cmoe --no-op-offload -ub 64`; experts stay on the
-CPU) with **one 64k slot**: best rep **25.7 t/s prompt and 6.0 t/s
-generation**, against 21.2 and 5.3 on pure CPU. The model holds **2741 MiB**
-of VRAM. `--no-op-offload` is what makes it fit: without it the looped graph reserves
+(`-dev Vulkan0 -ngl 99 -cmoe --no-op-offload`), with **one 64k slot**, plus
+the experts of up to two looped layers (blk 6-7, 547 MiB each) when the
+desktop leaves room: the launch takes the first rung of `LOOP_LADDER`
+(layers:ubatch `2:64 2:32 1:64 0:64 0:32`) that fits under `CAP` with the
+600 MiB reserve. **With the Vega's DPM forced to `high`** (a root setting
+that resets at boot:
+`echo high | sudo tee /sys/class/drm/card0/device/power_dpm_force_performance_level`)
+this measured **8.0 t/s generation and 31.7 prompt** at 2:64 and 8.0 / 28.5
+at 2:32, on a quiet machine; at the default `auto` the Vega idles at its
+lowest clocks between bursts and the same path gives ~6 t/s (pure CPU
+~5.3). The model holds 2.7-3.9 GiB of VRAM. See RESULTS.md "Inkling 2 Mini:
+Vega clocks". `--no-op-offload` is what makes it fit: without it the looped graph reserves
 a 7–8 GiB compute buffer on the Vega and `guard.py` kills it at load.
 `serve.sh` falls back to pure CPU (`-dev none`, zero model VRAM,
 gaming-proof) when the desktop already holds too much VRAM at launch, and
@@ -470,10 +478,10 @@ Conclusions:
   **7–8 GiB Vulkan0 compute buffer**, RADV spills into GTT, and `guard.py`
   kills it at load. With it, dense weights on the Vega peaked at 3505–3540
   MiB of system VRAM with 32k slots and beat pure CPU by ~14 % generation
-  solo and ~13 % wall time at np2. The shipped default is dense-only with one
-  64k slot at `-ub 64` (model share ~2741 MiB). Keeping two looped layers' experts on
-  the Vega too is faster again but peaks at 4634 MiB, leaving less room for
-  the desktop; see RESULTS.md "Inkling 2 Mini: dense weights on the Vega".
+  solo and ~13 % wall time at np2. Keeping looped layers' experts on the Vega
+  too is faster again; the shipped default now picks up to two of them at
+  launch from the free VRAM (`LOOP_LADDER`), see RESULTS.md "Inkling 2 Mini:
+  Vega clocks" and "dense weights on the Vega".
 * **The MoE expert cache loses on this host, decisively.** `--moe-cache-mib
   1024` costs 3× generation (2.13 vs 6.13–6.46 t/s) and the result holds
   with the host experts pinned (`-lm none`) and with

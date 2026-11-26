@@ -10,13 +10,16 @@
 # (uncapped, drives no display; UNMEASURED — verify the load on first attach
 # and drop to NGL=0 if it OOMs). Without the eGPU the dense (non-expert)
 # weights go on the Vega (-dev Vulkan0 -ngl 99 -cmoe --no-op-offload -ub 64)
-# with one 64k slot: 2741 MiB of VRAM for the model, speeds in RESULTS.md
-# "dense weights on the Vega". It falls back to pure CPU (-dev none, zero
+# with one 64k slot, plus the experts of up to two looped layers when the
+# desktop leaves room (LOOP_LADDER): ~2.7-3.9 GiB of VRAM for the model,
+# ~8.0 t/s generation / ~30 prompt with the Vega's DPM forced to high
+# (RESULTS.md "Inkling 2 Mini: Vega clocks"), ~6 t/s at the default 'auto'.
+# It falls back to pure CPU (-dev none, zero
 # model VRAM, gaming-proof) with NGL=0, or when the desktop already holds too
 # much VRAM at launch (VEGA_MODEL_MIB/VEGA_RESERVE_MIB): 5.4 t/s solo
-# generation, 24.8 t/s prompt at 32k. No DSpark speculation: mainline
-# llama.cpp does not support the drafter yet (#32218 open), so MTP is off
-# on this path. The MoE expert cache (--moe-cache-mib, llama.cpp's own
+# generation, 24.8 t/s prompt at 32k. No DSpark speculation: measured with
+# draft PR #32218 and not a win here (RESULTS.md "Inkling 2 Mini: DSpark
+# speculation"), so MTP is off on this path. The MoE expert cache (--moe-cache-mib, llama.cpp's own
 # equivalent of Strata's expert cache) is wired up as MOE_CACHE_MIB but
 # defaults to 0 — measured 3x SLOWER generation on this host (2.13 vs
 # 6.13-6.46 t/s), because the Vega's expert matmuls lose to the CPU even
@@ -73,8 +76,9 @@
 #   MMPROJ MMPROJ_OFFLOAD (0 = CPU vision encoder, 1 = GPU)
 #   MTP MD DEVD NGLD DCTK DCTV DNMAX DPMIN
 #   LM BATCH UBATCH CTK CTV FA
-#   VEGA_MODEL_MIB VEGA_RESERVE_MIB (Inkling path, no eGPU: launch-time VRAM
-#           check that picks dense-on-Vega or pure CPU)
+#   VEGA_MODEL_MIB VEGA_RESERVE_MIB LOOP_LADDER LOOP_LAYERS (Inkling path,
+#           no eGPU: launch-time VRAM check that picks looped layers x ubatch
+#           on the Vega, or pure CPU)
 #   MOE_CACHE_MIB (Inkling path: hot-expert VRAM cache, MiB; 0 disables)
 #   EFFORT (Inkling path: default reasoning_effort for the chat template;
 #           default low; clients override per request)
@@ -290,7 +294,7 @@ else
         # what makes it fit: without it the looped graph reserves a 7-8 GiB
         # Vulkan0 compute buffer and guard.py kills it at load.
         #
-        # Footprint: dense weights 1264, KV/RS 61 per slot + 9 per 1k of pool,
+        # Footprint: dense weights 1264, +547 per looped layer's experts, KV/RS 61 per slot + 9 per 1k of pool,
         # compute buffer 13 per ubatch token at 64k per slot (proportional to
         # slot size), +40 slack. Fitted to llama-fit-params and checked against
         # measured runs: np2/64k/ub64 2397, np1/64k/ub64 2741 (np1/64k/ub128
@@ -300,18 +304,37 @@ else
         # run pure CPU (zero model VRAM, gaming-proof). This is checked at
         # launch only: if the desktop grows past CAP later, guard.py kills the
         # server, and relaunching picks the CPU rung.
-        VEGA_MODEL_MIB="${VEGA_MODEL_MIB:-$(( 1264 + 61*NP + 9*CTX/1024 + 13*${UBATCH:-64}*CTX_SLOT/65536 + 40 ))}"
+        #
+        # Looped-layer experts: LOOP_LAYERS of the looped core's layers
+        # (blk 6, 7, ...; each is visited 3x per token) also keep their
+        # experts on the Vega, 547 MiB each. The launch takes the first rung
+        # of LOOP_LADDER (layers:ubatch, fastest first) that fits; at forced
+        # high Vega clocks 2:64 measured 8.0 gen / 31.7 prompt t/s, 2:32
+        # 8.0 / 28.5, 1:64 7.8 / 29.8, 0:64 7.6 / 28.7 (RESULTS.md "Inkling 2
+        # Mini: Vega clocks"). LOOP_LAYERS= / UBATCH= pin the rung;
+        # VEGA_MODEL_MIB= replaces the footprint estimate.
         VEGA_RESERVE_MIB="${VEGA_RESERVE_MIB:-600}"
         VEGA_USED=$(python3 -c "import sys; sys.path.insert(0, '$ROOT/scripts'); import guard; print(int(guard.vram_used_mib()))" 2>/dev/null || true)
-        DEV="Vulkan0"
+        LOOP_LADDER="${LOOP_LADDER:-2:64 2:32 1:64 0:64 0:32}"
+        DEV="none"
         if [ "${NGL:-99}" = 0 ]; then
-            DEV="none"
+            :
         elif [ -z "$VEGA_USED" ]; then
             echo "serve: WARNING cannot read display VRAM — falling back to pure CPU" >&2
-            DEV="none"
-        elif [ $(( VEGA_USED + VEGA_MODEL_MIB + VEGA_RESERVE_MIB )) -gt "$CAP" ]; then
-            echo "serve: desktop holds ${VEGA_USED} MiB of VRAM (+${VEGA_MODEL_MIB} model +${VEGA_RESERVE_MIB} reserve > cap ${CAP}) — falling back to pure CPU" >&2
-            DEV="none"
+        else
+            for rung in $LOOP_LADDER; do
+                l="${rung%%:*}" u="${rung##*:}"
+                [ -n "${LOOP_LAYERS:-}" ] && [ "$l" != "$LOOP_LAYERS" ] && continue
+                [ -n "${UBATCH:-}" ] && [ "$u" != "$UBATCH" ] && continue
+                m="${VEGA_MODEL_MIB:-$(( 1264 + 61*NP + 9*CTX/1024 + 13*u*CTX_SLOT/65536 + 40 + 547*l ))}"
+                if [ $(( VEGA_USED + m + VEGA_RESERVE_MIB )) -le "$CAP" ]; then
+                    DEV="Vulkan0" INK_LOOP="$l" INK_UB="$u" INK_MIB="$m"
+                    break
+                fi
+            done
+            if [ "$DEV" = none ]; then
+                echo "serve: desktop holds ${VEGA_USED} MiB of VRAM; no rung of '${LOOP_LADDER}'${LOOP_LAYERS:+ with LOOP_LAYERS=$LOOP_LAYERS}${UBATCH:+ with UBATCH=$UBATCH} fits with the ${VEGA_RESERVE_MIB} MiB reserve under cap ${CAP} — falling back to pure CPU" >&2
+            fi
         fi
     else
         DEV="Vulkan0"
@@ -407,8 +430,13 @@ elif [ "$INKLING" = 1 ]; then
     if [ "$EGPU" = 1 ]; then
         FIT_ARGS=(-ngl "${NGL:-99}" -cmoe --moe-cache-mib "$MOE_CACHE_MIB" --fit off --jinja --reasoning-effort "$EFFORT")
     elif [ "$DEV" = "Vulkan0" ]; then
-        FIT_ARGS=(-ngl "${NGL:-99}" -cmoe --no-op-offload --fit off --jinja --reasoning-effort "$EFFORT")
-        UBATCH="${UBATCH:-64}"
+        # -ot must precede -cmoe: the first matching override wins.
+        FIT_ARGS=(-ngl "${NGL:-99}")
+        if [ "$INK_LOOP" -gt 0 ]; then
+            FIT_ARGS+=(-ot "blk\.($(seq -s '|' 6 $(( 5 + INK_LOOP ))))\.ffn_.*_exps=Vulkan0")
+        fi
+        FIT_ARGS+=(-cmoe --no-op-offload --fit off --jinja --reasoning-effort "$EFFORT")
+        UBATCH="$INK_UB"
     else
         FIT_ARGS=(-ngl 0 -cmoe --fit off --jinja --reasoning-effort "$EFFORT")
     fi
@@ -491,7 +519,10 @@ else
         if [ "$EGPU" = 1 ]; then
             echo "serve: --fit off: -ngl ${NGL:-99} -cmoe --moe-cache-mib ${MOE_CACHE_MIB} (Inkling path, eGPU)"
         elif [ "$DEV" = "Vulkan0" ]; then
-            echo "serve: --fit off: -ngl ${NGL:-99} -cmoe --no-op-offload -ub ${UBATCH} (Inkling path, dense weights on the Vega)"
+            echo "serve: --fit off: ${FIT_ARGS[*]:0:4} -ub ${UBATCH} (Inkling path: dense weights + ${INK_LOOP} looped layers' experts on the Vega, ~${INK_MIB} MiB; desktop ${VEGA_USED} MiB, cap ${CAP})"
+            if [ "$(cat /sys/class/drm/card0/device/power_dpm_force_performance_level 2>/dev/null)" != high ]; then
+                echo "serve: note: Vega DPM is not 'high' — generation is ~6 t/s instead of ~8 (RESULTS.md \"Inkling 2 Mini: Vega clocks\")"
+            fi
         else
             echo "serve: --fit off: -dev none -ngl 0 -cmoe (Inkling path, pure CPU)"
         fi
