@@ -227,6 +227,9 @@ unpacked shader tooling.
 #    cache, see RESULTS.md "Disk-spill MoE: Swift IQ3_S")
 git clone https://github.com/ggml-org/llama.cpp third_party/llama.cpp
 git -C third_party/llama.cpp checkout 8a97fa98ab1a454709bbf5ac979661feaeadec40
+# the patched tree (pin + shader fusions, one commit) is also persisted at
+# https://github.com/znation/llama.cpp branch inkling-vkopt-b12628 — clone that
+# and skip the build.sh patch step (it is idempotent either way)
 
 # 2. Vulkan shader tooling, without root — no glslc/libshaderc system-wide
 mkdir -p tools/pkg tools/local && cd tools/pkg
