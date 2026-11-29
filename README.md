@@ -223,15 +223,16 @@ Three things are deliberately not committed (see `.gitignore`): the model weight
 unpacked shader tooling.
 
 ```
-# 1. pinned llama.cpp (upgraded 2026-11-29 to b12628 for the Inkling Vulkan
-#    shader fusions, see below; the 2026-11-20 upgrade added Inkling 2 Mini's
-#    inkling2_loop arch, #32694; the 2026-11-15 upgrade added the MoE expert
-#    cache, see RESULTS.md "Disk-spill MoE: Swift IQ3_S")
+# 1. pinned llama.cpp (upgraded 2026-11-29 to 33aeb17f for DSpark
+#    speculative decoding, #32218; b12628 the same day for the Inkling
+#    Vulkan shader fusions — see Build; 2026-11-20 added Inkling 2 Mini's
+#    inkling2_loop arch, #32694; 2026-11-15 the MoE expert cache)
 git clone https://github.com/ggml-org/llama.cpp third_party/llama.cpp
-git -C third_party/llama.cpp checkout 8a97fa98ab1a454709bbf5ac979661feaeadec40
-# the patched tree (pin + shader fusions, one commit) is also persisted at
-# https://github.com/znation/llama.cpp branch inkling-vkopt-b12628 — clone that
-# and skip the build.sh patch step (it is idempotent either way)
+git -C third_party/llama.cpp checkout 33aeb17f85869279e3821f746bc645357139bc2c
+# the shader-fusion tree (b12628 + fusions, one commit) is persisted at
+# https://github.com/znation/llama.cpp branch inkling-vkopt-b12628; build.sh
+# applies the fusion patch ONLY at that pin (it does not port to 33aeb17f
+# yet — upstream refactored the Inkling graph in between)
 
 # 2. Vulkan shader tooling, without root — no glslc/libshaderc system-wide
 mkdir -p tools/pkg tools/local && cd tools/pkg
@@ -245,6 +246,8 @@ mkdir -p models
 # the default model:
 ./scripts/dl_parallel.sh "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-IQ4_NL.gguf" models/Inkling-2-Mini-IQ4_NL.gguf 16
 ./scripts/dl_parallel.sh "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/main/mmproj-Inkling-2-Mini-BF16.gguf" models/mmproj-Inkling-2-Mini-BF16.gguf 8
+# the DSpark drafter (speculative decoding, 0.4 GB):
+./scripts/dl_parallel.sh "https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/dspark-Inkling-2-Mini-Q8_0.gguf" models/dspark-Inkling-2-Mini-Q8_0.gguf 8
 ```
 
 ## Build
@@ -523,9 +526,15 @@ Conclusions:
   reservation analysis does not transfer to CUDA, but 7–8 GiB of compute
   buffer + 1.26 GiB of non-expert weights + KV is at or over the 1070's
   8192 MiB — verify on first attach, drop to `NGL=0` if the load OOMs.
-* No DSpark speculation: mainline llama.cpp does not support the drafter
-  yet ([#32218](https://github.com/ggml-org/llama.cpp/pull/32218) open), so
-  `MTP` is off on this path.
+* **DSpark speculation is ON by default** (`MTP=1`, `SPEC_TYPE=draft-dspark`,
+  drafter 0.4 GB on the CPU via `NGLD=0` — on the GPU it costs ~+1500 MiB
+  device-side and breaches the 5500 cap; on the CPU only ~+480 MiB of
+  DFlash feature buffers + draft KV, which the launch fit check now
+  budgets). Measured 9.5–12.8 t/s decode vs 9.27 fused-no-spec / 5.6
+  stock-no-spec, acceptance 0.61–0.86, mean 2.8–3.5 drafted tokens per
+  verify, lossless. `MTP=0` disables. The fusion patch does not port to
+  the DSpark pin yet (upstream refactored the Inkling graph); the two
+  levers attack the same fixed cost and should compound once ported.
 * **Parallelism buys little total throughput on the CPU rung — pinning
   buys none.** Measured with interleaved reps under real desktop load
   (`scripts/bench_inkling_np.py`, RESULTS.md "Inkling 2 Mini:
