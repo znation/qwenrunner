@@ -325,8 +325,18 @@ q/r, and `k_moe_down_hcs` reads FP16 CS. Those half/M5 accumulator layouts are
 the exact paths that are wrong on M1. Porting it requires replacing the B=1
 half-activation/CS chain with the fp32 path, not just deleting the assert.
 
-So the B=1 streaming path cannot beat the old fork as-is. The old dense
-hybrid remains the only correct M1 result: 12.26 t/s at 64k.
+### Attempted fp32 B=1 port
+
+Switched the B=1 QKV epilogues from half to fp32 and changed the tiered-SWA
+q/gate reads and sparse-WHT gate read to fp32. The output is still garbage
+(`<|message_model|>!!!!!!!!`), at 1.42 t/s, so half q/gate was not the only M5
+dependency. The full B=1 compressed path still has FP16 CS, half `agh` into
+`k_wo_mv_hcs`, half `qp/rp` from `k_kvprep_wht_write` into sparse WHT
+attention, and WHT-compressed KV page assumptions. Those must all be ported
+together; changing the first three read sites is not sufficient.
+
+B=1 therefore cannot beat the old fork without a much larger kernel port. The
+old dense hybrid remains the only correct M1 result: **12.26 t/s at 64k**.
 
 
 

@@ -201,6 +201,37 @@ index 52cb576..b23d544 100644
  
  [profile.release]
  opt-level = 3
+diff --git a/src/batch_opt.metal b/src/batch_opt.metal
+index 126ba20..4fbfc86 100644
+--- a/src/batch_opt.metal
++++ b/src/batch_opt.metal
+@@ -2499,7 +2499,7 @@ kernel void k_attn_sparse_wht_b(device const uchar * PB [[buffer(1)]], device fl
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+     device half * out = (device half *) (A + a.out_off);
+-    device const half * gate = (device const half *) (A + a.gate_off);
++    device const float * gate = (device const float *) (A + a.gate_off);
+     const float sign = rademacher_sign(a.layer_slot, g, tid);
+     for (int h = 0; h < 3; h++) {
+         const uint H = g * 3u + (uint) h;
+@@ -2977,7 +2977,7 @@ kernel void k_attn_swa_tiered_b(device const uchar * PB [[buffer(1)]], device fl
+     float q[3];
+     for (int h = 0; h < 3; h++) {
+         const uint H = g * 3u + (uint) h;
+-        const half qh = ((device const half *) (A + a.q_off))[(ulong) b * (NH * HD) + H * HD + tid];
++        const float qh = ((device const float *) (A + a.q_off))[(ulong) b * (NH * HD) + H * HD + tid];
+         q[h] = float(qh) * qclip[H * HD + tid];
+     }
+ 
+@@ -3174,7 +3174,7 @@ kernel void k_attn_swa_tiered_b(device const uchar * PB [[buffer(1)]], device fl
+     threadgroup_barrier(mem_flags::mem_threadgroup);
+ 
+     device half * out = (device half *) (A + a.out_off);
+-    device const half * gate = (device const half *) (A + a.gate_off);
++    device const float * gate = (device const float *) (A + a.gate_off);
+ 
+     // Fast path when context <= inner ring (n_outer == 0): ZERO WHT transforms!
+     if (n_outer == 0u) {
 diff --git a/src/engine.rs b/src/engine.rs
 index 8bfe71b..588d306 100644
 --- a/src/engine.rs
@@ -740,7 +771,7 @@ index 8c660b5..71dc64b 100644
 +    if (lane == 0) A[a.out_off] = acc[0];
 +}
 diff --git a/src/kv256k.rs b/src/kv256k.rs
-index 3080a46..c5f8328 100644
+index 3080a46..55214b4 100644
 --- a/src/kv256k.rs
 +++ b/src/kv256k.rs
 @@ -2329,7 +2329,7 @@ impl<'a> Kv256kPool<'a> {
@@ -752,7 +783,20 @@ index 3080a46..c5f8328 100644
          assert!(cfg.page_toks == 64 || cfg.page_toks == 128, "page_toks must be 64 or 128");
          assert!(matches!(cfg.kv_bits, 4 | 3 | 33 | 2), "kv_bits must be 4, 3 (K3V2), 33 (KV3), or 2");
          cfg.max_active_batch = cfg.max_active_batch.max(1);
-@@ -4611,7 +4611,7 @@ impl<'a> Kv256kPool<'a> {
+@@ -4434,10 +4434,8 @@ impl<'a> Kv256kPool<'a> {
+             }
+ 
+             // 2. QKV projections via streaming k_mv (wq & wgate write half directly via epi = 2)
+-            let mut sq = Engine::seg(&l.wq, xin[0], da.q);
+-            sq.epi = 2;
+-            let mut sg = Engine::seg(&l.wgate, xin[0], da.gate);
+-            sg.epi = 2;
++            let sq = Engine::seg(&l.wq, xin[0], da.q);
++            let sg = Engine::seg(&l.wgate, xin[0], da.gate);
+             let mut segs = vec![
+                 sq,
+                 sg,
+@@ -4611,7 +4609,7 @@ impl<'a> Kv256kPool<'a> {
              let ma = MoeArgs {
                  logits_off: da.rlog, bias_off: l.exp_bias, sel_off: da.sel, x_off,
                  norm_off: -1, ss_off: -1, ss_n: 0, eps: self.eng.eps,
@@ -761,7 +805,7 @@ index 3080a46..c5f8328 100644
                  act_off: da.b1_act, wscale: self.eng.wscale, beta: self.eng.situ_beta, lbeta: self.eng.situ_lbeta,
                  ..Default::default()
              };
-@@ -4746,10 +4746,11 @@ impl<'a> Kv256kPool<'a> {
+@@ -4746,10 +4744,11 @@ impl<'a> Kv256kPool<'a> {
      /// skipping the 200K-vocab LM head & argmax when ingesting non-final prompt tokens!
      pub fn step_one(&mut self, sess: &mut Kv256kSession, tok_in: u32, compute_argmax: bool) -> Result<u32, String> {
          sess.next_tok = tok_in;
@@ -776,7 +820,7 @@ index 3080a46..c5f8328 100644
          let (cb, pinned) = self.encode_decode_step_impl(
              std::slice::from_mut(sess),
 diff --git a/src/main.rs b/src/main.rs
-index 5545d70..3e91d2c 100644
+index 5545d70..cc44ced 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -716,6 +716,7 @@ fn main() {
@@ -787,7 +831,7 @@ index 5545d70..3e91d2c 100644
          "kv-share-probe" => {
              let eng = Engine::load(&o.model, o.ctx);
              let tk = Tokenizer::load(&eng.g);
-@@ -726,6 +727,50 @@ fn main() {
+@@ -726,6 +727,52 @@ fn main() {
      }
  }
  
@@ -803,17 +847,19 @@ index 5545d70..3e91d2c 100644
 +    let n = if o.n_set { o.n } else { 64 };
 +    let n_pages = o.ctx.div_ceil(64) + 8;
 +    let cfg = Kv256kConfig {
-+        max_active_batch: 1, max_ctx: o.ctx, page_toks: 64, kv_bits: 4, top_k_pages: o.topk_pages.max(1),
++        max_active_batch: 1, max_ctx: o.ctx, page_toks: 64, kv_bits: std::env::var("KV_BITS").ok().and_then(|v| v.parse().ok()).unwrap_or(4), top_k_pages: o.topk_pages.max(1),
 +        use_centroids: std::env::var("KV_CENT").is_ok(), use_wht2_sketch: std::env::var("KV_NO_WHT2").is_err(),
 +        use_tiered_swa: std::env::var("KV_NO_TSWA").is_err(), swa_inner_fp16: std::env::var("KV_SWA8").is_err(),
 +        use_dc_mean: std::env::var("KV_DC").is_ok(),
 +        duo: DuoHeadConfig::all_retrieval(), max_mem_bytes: 8 << 30,
 +        sum_pool_pages: n_pages, hot_full_pages: n_pages, chunk_cap: 0,
 +    };
++    let dc_on = cfg.use_dc_mean;
 +    let mut pool = match Kv256kPool::try_new(&eng, cfg) {
 +        Ok(p) => p,
 +        Err(e) => { eprintln!("kv-run: pool: {e}"); return; }
 +    };
++    if dc_on { pool.calibrate_dc_mean_from_engine(sess.n_past); }
 +    let mut ks = Kv256kSession::new(0);
 +    if let Err(e) = pool.load_session_from_engine(&mut ks, sess.n_past, first) {
 +        eprintln!("kv-run: load_session_from_engine: {e}"); return;
