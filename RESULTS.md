@@ -2336,3 +2336,55 @@ compaction as a continuation of the live context (~99% KV reuse, 96 s →
 16 s upstream) and the effort-stability rule (the effort line sits at the
 prompt start, so switching `reasoning_effort` per request invalidates the
 whole prompt cache) — both now in README "Inkling 2 Mini (default)".
+
+## Inkling 2 Mini: where decode time actually goes **[clean]**
+
+Question after the shader-fusion win: what limits decode at 6.9 t/s now?
+Three probes on the shipped config (fused build, Vega rung):
+
+1. **GPU kernel time** (`GGML_VK_PERF_LOGGER=1`): the fused decode graph
+   totals **~1.2 ms/token** (dominated by the Q8_0 QKV/O MUL_MAT_VEC
+   projections; FLASH_ATTN ~126 µs per global-layer call; the fused
+   Inkling ops — SSM_CONV_DECODE, DEPTH_MIX, CONTROL, TOPK_MOE — are
+   microseconds). Caveat: the perf logger **crashes this build at model
+   load** (`GGML_ASSERT(ctx->compute_ctx.expired())`,
+   ggml-vulkan.cpp:16404) after printing ~50 graphs — do not ship it
+   enabled; the numbers above come from the dump it printed first.
+2. **Server CPU during a full request** (per-process /proc tick sampling,
+   prefill + 128-token decode, 197 s wall): **8.4 core-s = 0.04 cores
+   average** (user 4.9 s, sys 3.5 s). The CPU is essentially idle —
+   expert FLOPs and RAM bandwidth are NOT the bottleneck (the earlier
+   13 core-s reading was over the whole request window, not the decode
+   window; same ~0.05-0.06 cores).
+3. **`-ub` sweep** via `LOOP_LADDER="0:64|128|256"` (guard-protected):
+   `-ub 128` and `-ub 256` **do not fit the Vega** — the fit check falls
+   back to pure CPU (decode 4.4 t/s, prefill 15-17 t/s). `-ub 64`
+   stays; the sweep is a measured negative.
+
+Arithmetic: decode at 6.9 t/s = 145 ms/token, of which ~1.2 ms is GPU
+kernel execution and ~2 ms is CPU compute. The remaining ~97% is
+**per-dispatch launch overhead**: the fused build still issues ~1,881 GPU
+dispatches per token (down from 7,145 — hence 5.6 → 6.9 t/s), and at
+~75 µs of effective gap per dispatch on this Vega + Mesa/radv stack the
+GPU sits idle between tiny kernels. Upstream's numbers (26 ms/token on
+gfx1151 with AMD's proprietary Windows driver) are consistent: same
+dispatch count, ~10× lower launch cost.
+
+What follows for the lever list:
+
+* **DPM `high`** still worth trying (locks clocks across the dispatch
+  storm; measured +33% on the unfused build) but it shrinks the 1.2 ms
+  kernel share, not the gap share — expect single-digit %, not 33%.
+* **Deeper fusion is the real CPU-GPU lever**: every fused op removes
+  ~75 µs/token. The vkopt author's wave direction (more fused subgraphs)
+  is exactly right; a Wave-4 patch or upstreaming the existing one is
+  the highest-value software work available.
+* **eGPU (1070)** gains a second way: NVIDIA's driver launch overhead is
+  ~10× lower, so the same 1,881-dispatch graph costs far less in gaps —
+  in addition to the dedicated-compute benefit already documented.
+* **DSpark speculative decoding** (#32218) amortizes the per-token fixed
+  cost over multiple tokens per verify — structurally the right fix for
+  a launch-overhead-bound decoder.
+* Pure-CPU rung shows the same signature (0.5 cores busy at 4.4 t/s):
+  ggml's CPU path for this arch is dominated by tiny-op overhead too,
+  not FLOPs.
