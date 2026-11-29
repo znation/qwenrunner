@@ -327,16 +327,20 @@ half-activation/CS chain with the fp32 path, not just deleting the assert.
 
 ### Attempted fp32 B=1 port
 
-Switched the B=1 QKV epilogues from half to fp32 and changed the tiered-SWA
-q/gate reads and sparse-WHT gate read to fp32. The output is still garbage
-(`<|message_model|>!!!!!!!!`), at 1.42 t/s, so half q/gate was not the only M5
-dependency. The full B=1 compressed path still has FP16 CS, half `agh` into
-`k_wo_mv_hcs`, half `qp/rp` from `k_kvprep_wht_write` into sparse WHT
-attention, and WHT-compressed KV page assumptions. Those must all be ported
-together; changing the first three read sites is not sufficient.
+Ported the first full slice of the B=1 activation chain to fp32: QKV `q` /
+`gate` epilogues, `k_kvprep_wht_write` q read, tiered-SWA q/gate, sparse-WHT
+gate, attention outputs, and `k_wo_mv_hcs` input/output. Output is still
+`<|message_model|>!!!!!!!!` at 1.46 t/s. Skipping WO alone changes the garbage,
+skipping WO+GU yields mixed-language garbage at 21 t/s, and skipping attention
+still leaves `!!!!`; the corruption is spread across the compressed-KV
+attention, CS and MoE chain, not one read site.
 
-B=1 therefore cannot beat the old fork without a much larger kernel port. The
-old dense hybrid remains the only correct M1 result: **12.26 t/s at 64k**.
+The remaining M5-specific pieces are FP16 `cs_pool_hcs`, half `qp/rp` and
+WHT-compressed KV pages in `k_attn_sparse_wht_b`, and the B=1 HCS kernels'
+half state. A correct port is a rewrite of those kernels together. Partial
+fp32 conversion is not sufficient and is not claimed as faster.
+
+The old dense hybrid remains the only correct M1 result: **12.26 t/s at 64k**.
 
 
 
