@@ -397,6 +397,20 @@ target's next tokens, so the block-attention is where the divergence is.
 Spec remains greedy-equivalent; acceptance 0 % is pinned to the block
 attention's mask-row forecast.
 
+**Additional rule-outs (2026-11-29):** (a) `markov_w2.bias` was genuinely
+loaded-but-never-used; adding it did NOT fix acceptance (and slightly degreed
+greedy — reverting it returns to the clean greedy-equivalent state). (b) The
+vocab-mapping hypothesis is conclusively RULED OUT: the target GGUF declares
+`vocab_size=201024` but `vocab_size_unpadded=200058`, and its tokenizer
+`tokenizer.ggml.tokens` is exactly `len 200058` — byte-identical in scheme to
+the draft's (gpt2, `pre=inkling2`, 424413 merges, `eos=200006`,
+`padding=199999`, same leading tokens). So the draft and target share the
+tokenizer id-for-id; the draft's ids are valid target ids, acceptance is not a
+vocab problem. Every structural suspect is now ruled out by experiment; the
+defect is an un-narrowed numeric error inside the markov head's
+`joint→gate/RNN→markov→w2→bias` arithmetic. Spec stays greedy-equivalent
+(`da0ff36`); acceptance 0 %; not merged into `m5max`.
+
 **Correction (2026-11-29): the NO_MARKOV "exoneration" of the markov head was
 a misread — the markov head IS the predictor.** Measuring `base[0].argmax =
 150525` and `base[1].argmax = 33131` (neither is the true next token 200008)
