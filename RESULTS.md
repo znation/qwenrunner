@@ -2491,3 +2491,25 @@ The drafter's per-token quality degrades with chain length (acceptance
 width and drafter compute — the amortization upside of bigger verify
 batches is eaten by the waste. DNMAX=3 (the unsloth default) stays;
 `DNMAX=` remains the knob for workloads with measurably higher acceptance.
+
+## Inkling 2 Mini: throughput-max slot config **[clean]**
+
+User call 2026-11-29: overall throughput over per-agent depth (the 64k×2
+requirement is relaxed). With decode dispatch-gap-bound, two concurrent
+streams batch into one graph (n=2) — the per-token gap cost is shared, so
+np2 concurrency adds aggregate throughput on the current build (the old
+"np2 buys little" result was the CPU-bound build). And dropping the pool
+to CTX=65536 frees enough VRAM for the DSpark drafter on the GPU
+(+9% solo over the CPU drafter, measured earlier).
+
+| config | solo t/s | 2-stream aggregate t/s | VRAM peak |
+|---|---:|---:|---:|
+| CTX=131072 NP=2, CPU drafter (2×64k) | 10.2 | 10.7–12.1 | ~4880 |
+| **CTX=65536 NP=2, GPU drafter (2×32k) — shipped** | **11.1** | **11.8–13.7** | **4341** |
+
+Shipped: `CTX=65536 NP=2 NGLD=99` (drafter on the Vega). 64k rungs:
+`CTX=131072 NP=2 NGLD=0` (12.1 aggregate) or `CTX=65536 NP=1 NGLD=99`
+(12.8 solo); gaming-proof: `CTX=65536 NP=1 NGLD=0` (~2741 MiB). pi/omp
+`contextWindow` → 32000. The dispatch-gap model predicts the aggregate
+gain grows with stream count until kernels saturate — np4 was unstable on
+the old build and is untested here; re-measure if a third worker appears.

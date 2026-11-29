@@ -124,27 +124,27 @@ if [ "$INKLING" = 1 ]; then
     ALIAS="${ALIAS:-Inkling-2-Mini}"
     MMPROJ="${MMPROJ:-$ROOT/models/mmproj-Inkling-2-Mini-BF16.gguf}"
     # DSpark speculation (RESULTS.md "Inkling 2 Mini: DSpark"): lossless,
-    # measured 9.5-10.9 t/s decode vs 9.27 fused-no-spec / 5.6 stock-no-spec;
-    # acceptance 0.61-0.86, mean 2.8-3.5 drafted tokens per verify. The
-    # drafter is 0.4 GB on the Vega. MTP=0 disables.
+    # acceptance 0.61-0.86, mean 2.8-3.5 drafted tokens per verify. MTP=0 disables.
     MTP="${MTP:-1}"
     SPEC_TYPE="${SPEC_TYPE:-draft-dspark}"
     MD="${MD:-$ROOT/models/dspark-Inkling-2-Mini-Q8_0.gguf}"
-    # Drafter weights on the CPU (NGLD=0): on the GPU they cost ~+1500 MiB
-    # device-side and breach the 5500 cap under guard; on the CPU the device
-    # cost is only the DFlash feature buffers + draft KV (~+480 MiB) and
-    # decode measures 10.2 vs 12.8 t/s at GPU placement — which does not fit.
-    NGLD="${NGLD:-0}"
+    # Drafter weights on the GPU (NGLD=99): +9% solo decode and +13% 2-stream
+    # aggregate over the CPU drafter. Costs ~+1500 MiB device-side, which fits
+    # only at the 32k-slot default (CTX=65536) — the 64k-slot rungs use the
+    # CPU drafter (NGLD=0, ~+480 MiB).
+    NGLD="${NGLD:-99}"
     DNMAX="${DNMAX:-3}"
     DPMIN="${DPMIN:-0.00}"
-    # REQUIREMENT: at least 64k context per agent (see README "Inkling 2
-    # Mini"). Shipped: TWO 64k slots (CTX=131072 NP=2) — measured ~3410 MiB
-    # of the Vega at -ub 64 (verified live under guard: 3410 + 946 desktop
-    # = ~4356 MiB, inside the 5500 cap; append-only turn on a 64k slot: 11
-    # tokens / 0.9 s). Caveat: at the HEAVY desktop baseline (2188 MiB
-    # drift) the total ~5598 MiB breaches the cap and guard.py kills the
-    # server — CTX=65536 NP=1 (~2741 MiB) is the gaming-proof rung, same
-    # structure as the Swift spill path's NGL rungs.
+    # Throughput-max default (user call 2026-11-29: overall throughput over
+    # per-agent depth): TWO 32k slots (CTX=65536 NP=2) + the drafter on the
+    # GPU — solo 11.1 t/s, 2-stream aggregate 13.7 t/s (vs 12.1 for the
+    # 64k-slot config with the CPU drafter), VRAM peak 4341 MiB under the
+    # 5500 cap. 64k-per-agent rungs when depth matters again:
+    #   CTX=131072 NP=2 NGLD=0  two 64k slots, CPU drafter (aggregate 12.1)
+    #   CTX=65536  NP=1 NGLD=99 one 64k slot,  GPU drafter (solo 12.8)
+    # both measured; the heavy-desktop baseline breaches the two-slot GPU-
+    # drafter config and guard.py kills it — CTX=65536 NP=1 NGLD=0
+    # (~2741 MiB) is the gaming-proof rung.
     #
     # Prompt cache (RESULTS.md "Inkling 2 Mini: prompt cache"): measured on
     # this arch, ONLY exact-continuation reuse works — any request that
@@ -159,7 +159,7 @@ if [ "$INKLING" = 1 ]; then
     # warm slot and worker switches are near-free. With the upstream
     # default (0.1) the selector chases the 0.79 LCP match and re-prefills
     # on every turn even at np2 (measured). SPS=0 restores it.
-    CTX="${CTX:-131072}"
+    CTX="${CTX:-65536}"
     NP="${NP:-2}"
     SPS="${SPS:-0.95}"
 fi
