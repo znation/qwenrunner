@@ -44,3 +44,18 @@ Fleet break-even is ~28% (batched 4-way verify amortisation) -> the draft is now
   lower/staged LR, more/diverse data (tunwater-style turns for the real fleet workload).
 Engine A/B acceptance 2% (confounded by the M8 parity bug + 844-token depth).
 Draft_retrained.gguf and train_draft.py reproduce these numbers (--start-pos for deep evals).
+
+## M8 root cause located (2026-11-29): verify prefill's later rows are not sequential-exact
+Diffing the spec's round stream against the dense baseline (inkling routes G tokens):
+  spec == baseline for positions 26..32 (13, 31074, 14, 3719, 14, 79332, 14) then DIVERGES at
+  position 33 = the first accepted draft (k=1) round. Round 32: id_last=79332, d1=14 at pos32
+  (target pick 14, accepted), and the batch's row-1 prediction for pos33 = 3247, while the dense
+  decode at pos33 = 76872 -- IDENTICAL prefix (..,31:79332, 32:14), different result.
+=> the hand-fused verify PREFILL does not reproduce sequential-decode greedy picks for the
+   non-first batch rows. NOT hgemm (INK_NO_HGEMM still 8/16). NOT the draft. Neither a simple
+   round-logic OBO (the first-row verify check + id_last placement match llama.cpp PR #32218
+   semantics, confirmed against pwilkin's execution-flows doc). Likely a depth-mix/conv/batch-KV
+   ordering difference for multi-row batches.
+So the engine's spec CANNOT emit greedy-equivalent output while its verify uses the batched
+prefill. M8 requires fixing per-row exactness of the verify prefill (or fall back to sequential
+verification, which forfeits the batched-verify speedup). Open engine task; not closable here.
