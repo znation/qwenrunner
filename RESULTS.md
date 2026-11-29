@@ -272,6 +272,32 @@ multiplying the scalar softmax work.
 
 So speculative decoding does not reach 15 t/s on this M1 either. The exact
 3-pass result remains **12.26 t/s at 64k**.
+### Latest ErisInky (`4be5bed`, 2026-11-28)
+
+Upstream gained 13 commits: 256K tiered KV, batched/paged decode, Multi-Stream,
+persona/offload modules, and a **B=1 streaming matvec path** in `kv256k`
+(+54-76 % single-stream decode on M5). Ported to M1 at
+`~/opt/erisinky-latest` (patch `patches/erisinky-latest-m1.patch`):
+
+* single 8.2 GiB Metal buffer (`wptr` no longer splits weights);
+* Q2_K/Q2_0 gate-up/down and Q4_K/Q6_K dense support;
+* q1 + the prefill-per-token hybrid, because latest `layer_b` lost the
+  `INK_DECODE_MOE` path and the dense `run` path still uses the broken M1
+  decode kernels.
+
+Measured with the same 8.2 GiB model:
+
+| path | 5.6k | notes |
+|---|---:|---|
+| latest `run` (staged decode) | — | 5.65 t/s at 2k, wrong/slow M1 decode |
+| latest + hybrid + q1 | 10.08 t/s | 16 tokens, 5.6k |
+| previous fork + hybrid + q1 | **12.26 t/s at 64k** | still faster |
+
+The upstream wins are in `batch`/`kv256k` and require the M5 fp16 tensor path;
+the standard dense single-stream path is slower on M1 than the pre-4be5bed
+fork. Latest is kept side-by-side rather than replacing the faster M1 build.
+
+
 
 
 
