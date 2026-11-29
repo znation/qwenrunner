@@ -815,3 +815,18 @@ The llama.cpp path: its launcher, the vendored `third_party/llama.cpp` checkout,
 `build.sh`, `dl_smaller.sh`, `quant_compare.sh`, `patches/`). The two harnesses
 that drive any OpenAI-compatible endpoint — `openai_stream_bench.py` and
 `turn_loop_bench.py` — were kept and are what produced every number above.
+
+### Reused M5/rebase pieces (2026-11-29)
+
+Applied from `znation/erisinky@m5max-rebased` (`5852532`) to the latest M1
+clone (`m1-latest`, `~/opt/erisinky-latest`):
+
+* GPU-class split-K default: 8 on M1 Pro, stats via `INK_SPLITS` override;
+* `INK_IGNORE_EOS` for exact-length decode benchmarks.
+
+Added `scripts/build_erisinky_latest_m1.sh` for the latest (4be5bed + M1) tree.
+The qwenrunner `mbp_m5max_128gb` branch’s ErisInky `serve.sh`, lanes, and
+conversation state cache were reviewed but not ported: they live in the old
+server/lane architecture, while latest upstream has no `serve` command and the
+B1 compressed-KV path is still not correct on M1.
+
