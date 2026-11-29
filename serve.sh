@@ -71,6 +71,26 @@ ALIAS="${ALIAS:-Inkling-2-Mini}"
 OLD_ID="Qwen3.8-27B"
 LEGACY_ID="Qwen3.8-27B-MLX-Serve-4bit"
 
+# Opt-in A/B of the DSpark spec-decode head vs dense decode (single-stream; NOT
+# yet integrated into the 4-lane serve). Measured at 5.6k ctx on this box:
+# spec 14.3 t/s vs dense 96.2 t/s, 1% acceptance, and the spec output DIVERGES
+# from greedy (0/128 tokens identical) at depth (it matched only at ~20-token
+# contexts). So the spec head is neither correct-at-depth nor faster; this flag
+# exists to re-measure it. `SPEC_A_B=1 ./serve.sh` runs both and exits.
+if [ -n "${SPEC_A_B:-}" ]; then
+  BIN="${ERISINKY_BIN:-$HOME/opt/erisinky-fork/target/release/inkling}"
+  [ -x "$BIN" ] || { echo "spec A/B: erisinky binary not found (build znation/erisinky @m5max)" >&2; exit 1; }
+  MODEL="${MODEL:-$HOME/opt/models/Inkling-2-Mini-Q4_K_M.gguf}"
+  DRAFT="${SPEC_DRAFT:-$HOME/opt/erisinky-fork/draft/dspark-Inkling-2-Mini-Q8_0.gguf}"
+  PROMPT_F="${SPEC_PROMPT:-$ROOT/data/long_prompt.txt}"
+  [ -f "$DRAFT" ] || { echo "spec A/B: drafter not found at $DRAFT (download unsloth/Inkling-2-Mini-GGUF dspark-Inkling-2-Mini-Q8_0.gguf)" >&2; exit 1; }
+  echo "== dense (single-stream decode) =="
+  "$BIN" bench -m "$MODEL" -f "$PROMPT_F" -n 128 --greedy -c 8192 2>&1 | grep -oE "prompt .*" || true
+  echo "== spec (greedy-equivalent DSpark, $DRAFT) =="
+  INK_CHECK=1 "$BIN" spec -m "$MODEL" --draft "$DRAFT" -f "$PROMPT_F" -n 128 -c 8192 2>&1 | grep -E "spec decode|accepted \(|greedy check" || true
+  exit 0
+fi
+
 case "$ENGINE" in
 splash)
   BIN="$(command -v splash || true)"

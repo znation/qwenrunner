@@ -468,7 +468,7 @@ ceiling. Full lever table:
 | prefill tensor-GEMM + hgemm + chunk4096 | maxed (default; off → 14x/2.2x slower; 4096 is the chunk peak) |
 | effort | moot (512-cap output-token-bound); keep high |
 | sparse KV (kv256k) at 40-55k | slower (1.4-1.5x); keep dense |
-| DSpark spec decode | correct (greedy-equivalent) but draft mispredicts on this content → 0% acceptance, not a win |
+| DSpark spec decode | not greedy-equivalent at depth (0/128 at 5.6k vs 8/8 at 20 tok), 1% acceptance, 14.3 vs 96.2 t/s; not a win |
 | powermode | High (2) already |
 
 The only meaningful gap is 4-lane decode contention (~25 t/s/stream at 42-55k
