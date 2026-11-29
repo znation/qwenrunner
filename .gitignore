@@ -1,18 +1,4 @@
-# Model weights live outside the repo, in ~/.mlx-serve/models. Nothing here is
-# tracked.
-models/
-
-# Scratch
-__pycache__/
-*.pyc
-*.pyo
-
-# Rewritten on every ./serve.sh run.
-logs/mlx-serve*.log
-logs/mlx-serve*.log.*
-
-# Harness output (scripts/turn_loop_bench.py --out default).
-logs/turn_loop.jsonl
-
-# Benchmark run logs and server logs (results/replay.jsonl is the record).
-logs/
+draft/corpus/taps_*.bin
+draft/corpus/p6.txt
+draft/corpus/p7.txt
+draft/draft_retrained.npz
