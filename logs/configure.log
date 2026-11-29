@@ -6,13 +6,6 @@ CMAKE_BUILD_TYPE=Release
 -- Including CPU backend
 -- x86 detected
 -- Adding CPU backend variant ggml-cpu: -march=native 
--- CUDA Toolkit found
--- Using CMAKE_CUDA_ARCHITECTURES=61 CMAKE_CUDA_ARCHITECTURES_NATIVE=61-real
--- FlashAttention K-V type combinations: f16-f16;q4_0-q4_0;q8_0-q8_0;bf16-bf16
--- Could NOT find NCCL (missing: NCCL_LIBRARY NCCL_INCLUDE_DIR) 
--- Warning: NCCL not found, performance for multiple CUDA GPUs will be suboptimal
--- CUDA host compiler is GNU 13.3.0
--- Including CUDA backend
 -- Vulkan found
 -- GL_KHR_cooperative_matrix supported by glslc
 -- GL_NV_cooperative_matrix2 supported by glslc
@@ -24,10 +17,10 @@ CMAKE_BUILD_TYPE=Release
 -- GL_EXT_float_e4m3 not supported by glslc
 -- Including Vulkan backend
 -- ggml version: 1.0.0
--- ggml commit:  33aeb17f
+-- ggml commit:  33aeb17f-dirty
 -- OpenSSL found: 3.5.9
 -- UI: shallow clone, prebuilt UI version: latest
 -- Generating embedded license file for target: llama-app
--- Configuring done (0.9s)
--- Generating done (0.3s)
--- Build files have been written to: /home/zach/qwenrunner/build
+-- Configuring done (0.8s)
+-- Generating done (0.2s)
+-- Build files have been written to: /home/zach/qwenrunner/build-vk2
