@@ -282,6 +282,44 @@ the sparse/fused-attention (kv256k) lever, not the matmul path. `serve.sh`
 now refuses to start with `INK_NO_TENSOR`/`INK_NO_HGEMM` set (they leak from
 the shell and silently gut prefill).
 
+#### Parallel perf probes (2026-11-29) — sparse KV verdict
+
+**B — kv256k sparse/paged KV at fleet depth: keep dense (measured no-go).**
+At 46.5-49k tokens, dense decode is **37.3 t/s** vs the kv256k sparse path
+(WHT-KV4 top-K) at **24-28 t/s** — ~1.4-1.5× slower at the fleet's 40-55k,
+because the sparse pipeline pays per-step sketch scoring + token-WHT attention
++ tiered-SWA re-compression on top of the same MoE body, while the dense
+8-full-layer attention sweep is only ~1.7 GiB of KV (~4-6 ms). Sparse only
+wins for **lane density** (~77 MiB vs 1.7 GiB/lane, 22×) and flat per-token
+cost out to 256k; the latency crossover to sparse lands ~150-180k. So: keep
+the fleet's dense lanes; use sparse only for very-long-context or for lane
+density (a `bench --sparse` diagnostic now exists in the erisinky-B clone).
+Accuracy is intact (WHT-KV4 16/16 argmax, KL 0.0069; needle 4/4).
+
+**C — lower default effort: keep `high` (measured no-go).** Because the replay
+caps `max_tokens` at 512 and turns hit the cap, effort just shifts tokens
+between reasoning and content within the same budget — it doesn't shorten wall
+time. Under comparable load high=17.87 tpm beat medium=14.94; low/none were no
+better (lowest arms ran under heavy contention). Output stays sane at all
+efforts; `--default-effort high` in serve.sh is unchanged. Net: the fleet is
+output-token-bound at the 512 cap, so the only real lever left is decoding
+those tokens faster — the spec-decode (A) probe.
+
+**A — DSpark draft/verify skeleton built; not yet a win (acceptance bug).**
+A working DSpark draft pipeline now exists on the m5max engine (clone
+`erisinky-A`, branch `work`, commit 77db40e): target hidden-state tap capture
+at layer-visits 5/23/41 + final, a verify prefill that argmaxes every row of
+the D+1 batch, the llama.cpp-PR-32218 dflash draft (from
+`unsloth/…-dspark-Inkling-2-Mini-Q8_0.gguf`, ~503 MB), 15 Metal draft kernels,
+and a single-stream greedy spec loop (`inkling spec`). It **builds green** and
+the plumbing runs end to end (sensible output), but draft **acceptance
+collapses after round 1 (2-15 %; round 1 conditioned on the fresh prompt hits
+6/7)**, so today the draft is pure overhead (verify ≈ 1.3× a decode step).
+`INK_SPEC_DEBUG`/`INK_SPEC_D` diagnostics are in place to bisect the cache /
+chain-conditioning bug; fixing acceptance to ~50 %+ is the precondition for
+the 1.3-2× decode win the fleet's 512-token-bound turns need. Not yet merged
+into the fleet `m5max` (it is currently slower).
+
 The serve was then ported onto the lib engine (engine lane layer, session
 state, Metal recorder/replay, `server.rs`, `serve`/`render` bins) and landed as
 the fork's `m5max` (`de8bb83`). Same fleet replay on the ported build:
