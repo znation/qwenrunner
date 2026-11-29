@@ -2297,3 +2297,42 @@ Findings:
   (pi/omp already do); do not interleave unrelated prompts into one
   conversation; a fresh session's first turn pays the full scaffold
   prefill once.
+
+## Inkling 2 Mini: Vulkan shader fusions on the Vega **[clean]**
+
+[alphawavesolutions-io/inkling2-vulkan-opt](https://github.com/alphawavesolutions-io/inkling2-vulkan-opt)
+(MIT) patches llama.cpp `b12628` with 10 fused Vulkan shaders for the
+Inkling-specific ops (SSM_CONV_DECODE, DEPTH_MIX, CONTROL_DOWN/UP,
+REL_BIAS_MASK, SITU, TOPK_MOE, L2_CLIP, SIGMOID_MUL): GPU dispatches per
+token 7,145 → 1,881. Upstream measured +26–33% decode on RDNA 3.5
+(gfx1151); the question was whether it transfers to this box's GCN5 Vega
+(gfx900) with experts on CPU (`-cmoe`), where decode is expert-bound.
+
+Paired A/B, identical flags (the shipped config: `-ngl 99 -cmoe
+--no-op-offload -ub 64 -ctk q4_0 -ctv q4_0 -fa on`, CTX=131072 NP=2,
+temp 0), stock `46eb174` vs patched `b12628`+patch, fresh prefill per
+binary (reps 2+ hit the warm prefix cache, prompt_n=4, so they measure
+decode only):
+
+| metric | stock | patched | delta |
+|---|---:|---:|---:|
+| decode, 4.8k ctx (t/s) | 5.64 / 5.55 | 7.30 / 7.15 | **+29%** |
+| decode, short ctx (t/s) | 5.69 / 5.67 | 7.31 / 7.45–7.57 | **+30%** |
+| prefill, 4.7k (t/s) | 23.1 | 24.1 | +4% |
+| prefill, short (t/s) | 21.0 | 24.2 | +15% |
+| deployed build re-check | — | 7.04 t/s decode, 27.3 t/s prefill | +26% |
+
+Decode +26–30% — matches upstream's range despite the different GPU
+generation and the CPU expert bottleneck (the fused ops were a real
+bottleneck here too). Prefill gains are smaller because prefill streams
+experts from RAM. Output coherent (chat sanity check). Adopted: pin
+moved `46eb174` → `b12628` (the patch targets it exactly), patch vendored
+at `scripts/patches/`, `build.sh` applies it idempotently (`git apply
+--check`). Rollback: checkout the old pin; `build.sh` then skips the
+patch automatically.
+
+Also adopted from the same repo (client-side, hardware-independent):
+compaction as a continuation of the live context (~99% KV reuse, 96 s →
+16 s upstream) and the effort-stability rule (the effort line sits at the
+prompt start, so switching `reasoning_effort` per request invalidates the
+whole prompt cache) — both now in README "Inkling 2 Mini (default)".

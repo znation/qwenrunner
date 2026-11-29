@@ -24,8 +24,9 @@ CMAKE_BUILD_TYPE=Release
 -- GL_EXT_float_e4m3 not supported by glslc
 -- Including Vulkan backend
 -- ggml version: 1.0.0
--- ggml commit:  46eb174
--- OpenSSL found: 3.5.7
+-- ggml commit:  8a97fa98-dirty
+-- Found OpenSSL: /usr/lib/x86_64-linux-gnu/libcrypto.so (found version "3.5.9")
+-- OpenSSL found: 3.5.9
 -- Generating embedded license file for target: llama-app
 -- Configuring done (0.9s)
 -- Generating done (0.3s)

@@ -221,11 +221,12 @@ Three things are deliberately not committed (see `.gitignore`): the model weight
 unpacked shader tooling.
 
 ```
-# 1. pinned llama.cpp (upgraded 2026-11-20 from dd099a6 for Inkling 2 Mini's
+# 1. pinned llama.cpp (upgraded 2026-11-29 to b12628 for the Inkling Vulkan
+#    shader fusions, see below; the 2026-11-20 upgrade added Inkling 2 Mini's
 #    inkling2_loop arch, #32694; the 2026-11-15 upgrade added the MoE expert
 #    cache, see RESULTS.md "Disk-spill MoE: Swift IQ3_S")
 git clone https://github.com/ggml-org/llama.cpp third_party/llama.cpp
-git -C third_party/llama.cpp checkout 46eb1742db6d2caec1bfa848c5702b1bdcc815e5
+git -C third_party/llama.cpp checkout 8a97fa98ab1a454709bbf5ac979661feaeadec40
 
 # 2. Vulkan shader tooling, without root — no glslc/libshaderc system-wide
 mkdir -p tools/pkg tools/local && cd tools/pkg
@@ -248,8 +249,18 @@ mkdir -p models
 GGML_CUDA=ON ./scripts/build.sh     # add the NVIDIA backend for the eGPU
 ```
 
-`third_party/llama.cpp` is never patched; the one missing SPIRV include is worked
-around caller-side with `-isystem tools/local/usr/include`.
+`third_party/llama.cpp` is never patched by hand; the one missing SPIRV include is
+worked around caller-side with `-isystem tools/local/usr/include`. The one
+exception is applied by `build.sh` itself, idempotently:
+[`scripts/patches/inkling2-vulkan-opt-b12628-combined.patch`](scripts/patches/inkling2-vulkan-opt-b12628-combined.patch)
+(vendored from [alphawavesolutions-io/inkling2-vulkan-opt](https://github.com/alphawavesolutions-io/inkling2-vulkan-opt),
+MIT) — 10 fused Vulkan shaders for Inkling's custom ops (SSM_CONV_DECODE,
+DEPTH_MIX, CONTROL_DOWN/UP, REL_BIAS_MASK, SITU, TOPK_MOE, …), cutting GPU
+dispatches per token from 7,145 to 1,881. Measured on this box's Vega (GCN5,
+gfx900, experts on CPU via `-cmoe`): **decode 5.6 → 7.0–7.6 t/s (+26–30%),
+prefill +4% at 4.7k / +15% short**, coherent output; upstream (RDNA 3.5)
+measured +26–33% decode, bit-exact short outputs. The pin moved 46eb174 →
+b12628 for this (the patch targets b12628 exactly).
 
 With `GGML_CUDA=ON` the host compiler is pinned to `g++-13`, because CUDA 12.4
 rejects gcc 14 — `nvidia-cuda-toolkit` already depends on `g++-13`, so it is
@@ -456,7 +467,8 @@ cache is small even at 1M context (the GGUF declares 1048576). Vision
 input ships as a separate projector. The `inkling2_loop` architecture
 landed in mainline llama.cpp in
 [#32694](https://github.com/ggml-org/llama.cpp/pull/32694); the pinned
-runtime was upgraded to `46eb174` for it. The GGUF is the official
+runtime was upgraded to `b12628` for it and for the Vulkan shader fusions
+(see Build). The GGUF is the official
 [ggml-org/Inkling-2-Mini-GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)
 IQ4_NL (17.6 GB: experts of layers 0–19 at IQ4_NL, everything else Q8_0;
 KL vs BF16 on wikitext-2 0.0095). The Unsloth root GGUFs use a different
@@ -517,14 +529,17 @@ Conclusions:
   solo) and ~2.4 at np4 — the CPU decode saturates, slots split the
   total. At a 32k
   slot, two agents progress at ~2.1–3.6 t/s each instead of queueing. The
-  shipped default is nevertheless **`-np 1` with one 64k slot**, because
-  64k per agent is required and two such slots need ~3400 MiB of the Vega.
+  shipped default is **`CTX=131072 NP=2` — two 64k slots** (64k per agent
+  is required; ~3410 MiB of the Vega, verified inside the 5500 cap at a
+  light desktop; `CTX=65536 NP=1` at ~2741 MiB is the gaming-proof rung).
   np4 splits the same total four ways (~1.35 t/s per
   stream) and was unstable under desktop load spikes. `taskset` pinning
   to one SMT lane per core measured no effect either way (interleaved
-  A/B, even within ~1 %) — shipped unpinned. A second agent queues
-  for the slot; the prompt cache makes a queued agent's resume cheap (~5 s
-  vs a full re-prefill). The real lever for more total throughput is
+  A/B, even within ~1 %) — shipped unpinned. Cross-agent prompt reuse:
+  only exact-continuation turns are cheap (11 tokens / ~1 s); a divergent
+  request re-prefills in full (RESULTS.md "Inkling 2 Mini: prompt
+  cache") — `-sps 0.95` keeps each agent's warm slot instead of evicting
+  it. The real lever for more total throughput is
   moving the expert matmuls off the CPU (the unmeasured eGPU rung) or a
   faster host.
 * The chat template carries `reasoning_effort` (`none`…`max`). The server
@@ -536,6 +551,22 @@ Conclusions:
   tests ran under an unrelated heavy compile load and were inconclusive
   beyond "the override reaches the template"). Sampling wants temperature
   1.0, no truncation.
+* **Keep `reasoning_effort` constant within a conversation.** The effort
+  line sits near the START of the rendered prompt, so a client that
+  switches effort per request invalidates the entire prompt cache —
+  every turn re-prefills (measured upstream on the same arch; consistent
+  with our cache mechanics). pi/omp map thinking levels per request: pick
+  one level per session and stay on it.
+* **Compaction: append, don't restart.** When a harness summarizes a full
+  session, send the summary request as a continuation of the live context
+  ("summarize the conversation above") rather than a standalone
+  "Summarize this transcript: …" prompt — the prefix cache then reuses
+  ~99% of the KV (measured upstream: compaction 96 s → 16 s) instead of
+  re-prefilling everything. Cap the summary's thinking
+  (`reasoning_budget_tokens: 32`) and keep `tool_choice: "none"`;
+  changing `reasoning_effort` for the summary request also breaks the
+  reuse (see previous bullet). Recipe and reference pi/opencode adapters:
+  [inkling2-vulkan-opt `compaction/`](https://github.com/alphawavesolutions-io/inkling2-vulkan-opt/tree/main/compaction).
 
 ## Disk-spill MoE (previous default)
 

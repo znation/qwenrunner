@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LLAMA_DIR="$ROOT/third_party/llama.cpp"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
-PINNED_REV="46eb1742db6d2caec1bfa848c5702b1bdcc815e5"
+PINNED_REV="8a97fa98ab1a454709bbf5ac979661feaeadec40"
 JOBS="${JOBS:-$(nproc)}"
 
 export PATH="$ROOT/tools/local/usr/bin:$PATH"
@@ -20,6 +20,20 @@ export CMAKE_PREFIX_PATH="$ROOT/tools/local/usr:${CMAKE_PREFIX_PATH:-}"
 if [ -d "$LLAMA_DIR/.git" ]; then
   have="$(git -C "$LLAMA_DIR" rev-parse HEAD)"
   [ "$have" = "$PINNED_REV" ] || echo "WARNING: llama.cpp at $have, expected $PINNED_REV" >&2
+fi
+
+# Inkling-2-Mini Vulkan shader fusions (alphawavesolutions-io/inkling2-vulkan-opt,
+# MIT; vendored in scripts/patches/): 10 fused shaders for the Inkling-specific
+# ops (SSM_CONV_DECODE, DEPTH_MIX, CONTROL_DOWN/UP, REL_BIAS_MASK, SITU,
+# TOPK_MOE, L2_CLIP, SIGMOID_MUL) - GPU dispatches per token 7145 -> 1881.
+# Measured on this box's Vega (GCN5, gfx900), experts on CPU (-cmoe):
+# decode 5.6 -> 7.3-7.6 t/s (+30%), prefill +4% (4.7k) / +15% (short),
+# coherent output; upstream claims bit-exact short outputs. Patch targets
+# b12628 exactly; --check makes this idempotent (skips when already applied).
+VKOPT_PATCH="$ROOT/scripts/patches/inkling2-vulkan-opt-b12628-combined.patch"
+if [ -f "$VKOPT_PATCH" ] && git -C "$LLAMA_DIR" apply --check "$VKOPT_PATCH" 2>/dev/null; then
+  git -C "$LLAMA_DIR" apply "$VKOPT_PATCH"
+  echo "build: applied inkling2-vulkan-opt patch"
 fi
 
 # ggml-vulkan/CMakeLists.txt calls find_package(SPIRV-Headers CONFIG REQUIRED) but
