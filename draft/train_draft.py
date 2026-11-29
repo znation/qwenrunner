@@ -319,6 +319,7 @@ def main():
     ap.add_argument('--lr', type=float, default=3e-4)
     ap.add_argument('--chunk', type=int, default=16)
     ap.add_argument('--max-pos', type=int, default=4000, help='max positions per file used for training')
+    ap.add_argument('--start-pos', type=int, default=0, help='eval/train skip the first N positions')
     ap.add_argument('--save', default=os.path.join(here, 'draft_retrained.npz'))
     ap.add_argument('--seed', type=int, default=0)
     a = ap.parse_args()
@@ -345,7 +346,7 @@ def main():
         t1 = time.time()
         for p, ids, taps, (Ks, Vs) in datas:
             N = len(ids) - 8
-            for w0 in range(0, N, a.chunk):
+            for w0 in range(a.start_pos, N, a.chunk):
                 w1 = min(w0 + a.chunk, N)
                 _, m, v = forward(P, F, w0, w1, ids, taps, Ks, Vs, greedy=True)
                 tot_m += m; tot_v += v
@@ -361,7 +362,7 @@ def main():
     while it < a.iters:
         for p, ids, taps, (Ks, Vs) in datas:
             N = len(ids) - 8
-            for w0 in range(0, N, a.chunk):
+            for w0 in range(a.start_pos, N, a.chunk):
                 if it >= a.iters: break
                 w1 = min(w0 + a.chunk, N)
                 loss, grads = lg(P, w0, w1, ids, taps, Ks, Vs)

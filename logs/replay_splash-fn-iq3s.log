@@ -1,0 +1,126 @@
+splash-fn-iq3s: http://127.0.0.1:8110/v1/chat/completions sessions=4 warm=12 scored=16 max_out=512 temp=0.6 flatten=False
+    s1 t0    ttft=  0.61 out= 175/175  dec= 130.4 t/s prompt=1304 cached=32
+    s0 t0    ttft=  5.67 out= 445/512  dec= 127.4 t/s prompt=8038 cached=32
+    s1 t1    ttft=  7.52 out= 148/148  dec= 131.7 t/s prompt=1714 cached=1280
+    s0 t1    ttft=  2.85 out= 128/128  dec= 140.4 t/s prompt=10955 cached=8032
+    s2 t0    ttft= 16.02 out= 200/265  dec= 139.4 t/s prompt=8182 cached=608
+    s3 t0    ttft= 20.97 out= 485/485  dec= 119.3 t/s prompt=8571 cached=608
+    s1 t2    ttft= 14.67 out= 346/439  dec= 120.7 t/s prompt=1957 cached=1696
+    s3 t1    ttft=  3.39 out=  60/128  dec= 219.0 t/s prompt=8931 cached=8544
+    s1 t3    ttft=  0.77 out= 422/422  dec= 106.8 t/s prompt=2170 cached=1952
+    s2 t1    ttft= 16.46 out= 165/165  dec= 183.1 t/s prompt=10271 cached=8160
+    s0 t2    ttft= 24.25 out= 512/512  dec= 113.9 t/s prompt=15911 cached=10944
+    s1 t4    ttft=  9.51 out= 512/512  dec= 113.3 t/s prompt=3509 cached=2144
+    s0 t3    ttft=  6.43 out= 408/408  dec= 145.4 t/s prompt=18454 cached=15904
+    s3 t2    ttft= 24.36 out= 248/512  dec= 159.7 t/s prompt=13558 cached=8896
+    s1 t5    ttft=  8.16 out= 512/512  dec= 112.6 t/s prompt=4228 cached=3488
+    s2 t2    ttft= 26.15 out= 512/512  dec= 136.0 t/s prompt=13402 cached=10240
+    s3 t3    ttft= 10.65 out=  94/128  dec= 158.7 t/s prompt=14558 cached=13536
+    s2 t3    ttft=  1.45 out= 240/344  dec= 149.4 t/s prompt=13835 cached=13376
+    s0 t4    ttft= 17.67 out= 512/512  dec= 125.8 t/s prompt=19985 cached=18432
+    s2 t4    ttft=  5.35 out= 512/512  dec= 167.0 t/s prompt=14737 cached=13824
+    s1 t6    ttft= 17.41 out= 505/505  dec= 124.2 t/s prompt=5918 cached=4192
+    s2 t5    ttft=  5.77 out= 512/512  dec= 124.9 t/s prompt=16668 cached=14720
+    s1 t7    ttft=  5.58 out= 197/512  dec= 149.0 t/s prompt=7003 cached=5888
+    s3 t4    ttft= 23.77 out= 512/512  dec= 127.2 t/s prompt=17981 cached=14528
+    s1 t8    ttft=  6.14 out= 431/512  dec= 121.8 t/s prompt=7748 cached=6976
+    s0 t5    ttft= 26.36 out= 428/428  dec= 129.6 t/s prompt=22804 cached=19968
+    s3 t5    ttft=  9.18 out= 206/512  dec= 153.6 t/s prompt=18887 cached=17952
+    s0 t6    ttft=  2.46 out= 512/512  dec= 129.5 t/s prompt=23875 cached=22784
+    s2 t6    ttft= 23.22 out= 512/512  dec= 105.2 t/s prompt=17754 cached=16640
+    s0 t7    ttft=  5.97 out= 512/512  dec= 130.7 t/s prompt=24869 cached=23840
+    s2 t7    ttft=  4.82 out= 297/297  dec= 121.8 t/s prompt=18320 cached=17728
+    s1 t9    ttft= 24.51 out= 370/512  dec= 110.4 t/s prompt=9276 cached=7712
+    s2 t8    ttft=  4.35 out= 512/512  dec= 109.6 t/s prompt=18612 cached=18304
+    s3 t6    ttft= 27.33 out= 358/358  dec= 115.1 t/s prompt=20934 cached=18880
+    s1 t10   ttft=  9.67 out= 233/512  dec= 120.4 t/s prompt=10219 cached=9248
+    s3 t7    ttft=  3.09 out= 512/512  dec= 125.9 t/s prompt=22031 cached=20928
+    s0 t8    ttft= 24.36 out= 512/512  dec= 121.9 t/s prompt=27242 cached=24864
+    s1 t11   ttft= 10.29 out= 512/512  dec= 119.5 t/s prompt=10395 cached=10208
+    s2 t9    ttft= 22.84 out= 512/512  dec= 118.4 t/s prompt=21980 cached=18592
+    s3 t8    ttft= 17.42 out= 512/512  dec= 121.6 t/s prompt=25410 cached=22016
+    s2 t10   ttft=  6.12 out= 512/512  dec= 121.5 t/s prompt=22407 cached=21952
+    s3 t9    ttft=  4.93 out= 128/128  dec= 112.3 t/s prompt=26021 cached=25376
+    s2 t11   ttft=  1.80 out= 512/512  dec= 106.1 t/s prompt=22743 cached=22400
+    s0 t9    ttft= 29.71 out= 512/512  dec= 125.9 t/s prompt=32056 cached=27232
+    s3 t10   ttft= 13.17 out= 512/512  dec= 113.1 t/s prompt=29468 cached=26016
+    s0 t10   ttft=  8.11 out= 512/512  dec= 121.1 t/s prompt=35375 cached=32032
+    s3 t11   ttft=  6.55 out= 130/130  dec= 104.7 t/s prompt=30008 cached=29440
+    s0 t11   ttft=  2.35 out= 512/512  dec=  97.2 t/s prompt=36344 cached=35360
+    s2 t12 * ttft=  0.77 out= 512/512  dec= 102.6 t/s prompt=23805 cached=22720
+    s3 t12 * ttft=  5.97 out= 148/148  dec= 138.1 t/s prompt=30165 cached=29984
+    s1 t12 * ttft=  7.65 out= 512/512  dec= 118.6 t/s prompt=11253 cached=10368
+    s3 t13 * ttft=  5.18 out= 129/129  dec= 123.2 t/s prompt=30364 cached=30144
+    s1 t13 * ttft=  2.16 out= 154/154  dec=  89.1 t/s prompt=12510 cached=11232
+    s3 t14 * ttft=  2.91 out=  92/128  dec= 171.4 t/s prompt=30719 cached=30336
+    s0 t12 * ttft= 17.62 out= 512/512  dec= 102.1 t/s prompt=37666 cached=36320
+    s2 t13 * ttft= 17.86 out= 512/512  dec= 102.4 t/s prompt=25303 cached=23776
+    s1 t14 * ttft= 12.98 out= 128/128  dec=  98.2 t/s prompt=12642 cached=12480
+    s0 t13 * ttft=  8.02 out=  99/226  dec= 171.9 t/s prompt=38306 cached=37632
+    s1 t15 * ttft=  1.34 out= 143/143  dec= 102.6 t/s prompt=12830 cached=12608
+    s0 t14 * ttft=  1.93 out=  97/512  dec= 179.5 t/s prompt=38609 cached=38272
+    s3 t15 * ttft= 18.21 out= 512/512  dec=  97.6 t/s prompt=32554 cached=30688
+    s1 t16 * ttft=  7.57 out= 163/163  dec= 101.8 t/s prompt=13033 cached=12800
+    s2 t14 * ttft= 15.03 out= 512/512  dec= 111.9 t/s prompt=27740 cached=25280
+    s0 t15 * ttft= 14.90 out= 512/512  dec= 127.1 t/s prompt=39172 cached=38592
+    s3 t16 * ttft= 13.14 out= 512/512  dec= 123.2 t/s prompt=33705 cached=32544
+    s0 t16 * ttft=  5.15 out= 512/512  dec= 145.1 t/s prompt=39600 cached=39136
+    s3 t17 * ttft=  4.18 out= 128/217  dec= 162.9 t/s prompt=34117 cached=33696
+    s0 t17 * ttft=  1.77 out= 129/324  dec= 142.4 t/s prompt=40534 cached=39584
+    s1 t17 * ttft= 23.16 out= 512/512  dec= 101.0 t/s prompt=14877 cached=13024
+    s2 t15 * ttft= 25.23 out= 512/512  dec= 108.6 t/s prompt=32716 cached=27712
+    s3 t18 * ttft= 15.91 out= 122/426  dec= 148.0 t/s prompt=34223 cached=34112
+    s0 t18 * ttft= 15.69 out= 512/512  dec= 101.0 t/s prompt=41165 cached=40512
+    s3 t19 * ttft=  5.81 out= 128/128  dec= 123.8 t/s prompt=34384 cached=34208
+    s0 t19 * ttft=  1.59 out= 192/357  dec= 121.4 t/s prompt=41471 cached=41152
+    s2 t16 * ttft= 10.71 out= 512/512  dec= 102.5 t/s prompt=34159 cached=32704
+    s1 t18 * ttft= 25.11 out= 512/512  dec=  94.5 t/s prompt=17116 cached=14848
+    s0 t20 * ttft= 13.45 out= 214/374  dec= 133.4 t/s prompt=42197 cached=41440
+    s2 t17 * ttft= 10.37 out= 512/512  dec=  97.0 t/s prompt=36068 cached=34144
+    s0 t21 * ttft=  6.87 out= 289/321  dec= 113.2 t/s prompt=42511 cached=42176
+    s3 t20 * ttft= 28.82 out= 114/146  dec= 187.6 t/s prompt=38320 cached=34368
+    s0 t22 * ttft=  3.58 out= 168/168  dec= 178.7 t/s prompt=43208 cached=42496
+    s3 t21 * ttft=  1.77 out= 219/219  dec=  94.7 t/s prompt=38661 cached=38304
+    s1 t19 * ttft= 21.05 out= 512/512  dec= 114.7 t/s prompt=21211 cached=17088
+    s3 t22 * ttft=  7.07 out= 172/266  dec= 152.3 t/s prompt=38961 cached=38656
+    s2 t18 * ttft= 19.50 out= 512/512  dec= 108.3 t/s prompt=38461 cached=36032
+    s3 t23 * ttft=  6.30 out= 150/212  dec= 133.4 t/s prompt=39227 cached=38944
+    s0 t23 * ttft= 18.52 out= 512/512  dec= 115.6 t/s prompt=43559 cached=43200
+    s1 t20 * ttft= 14.02 out= 512/512  dec= 107.8 t/s prompt=22047 cached=21184
+    s0 t24 * ttft=  5.63 out= 512/512  dec= 123.3 t/s prompt=44140 cached=43552
+    s1 t21 * ttft=  4.94 out= 512/512  dec= 133.9 t/s prompt=22483 cached=22016
+    s0 t25 * ttft=  4.64 out= 512/512  dec= 123.7 t/s prompt=44692 cached=44128
+    s2 t19 * ttft= 25.60 out= 512/512  dec=  97.0 t/s prompt=39999 cached=38432
+    s3 t24 * ttft= 30.33 out= 184/184  dec= 106.2 t/s prompt=40425 cached=39200
+    s0 t26 * ttft=  9.08 out= 200/226  dec= 198.9 t/s prompt=45011 cached=44672
+    s3 t25 * ttft=  1.50 out=  86/128  dec= 168.8 t/s prompt=40569 cached=40416
+    s0 t27 * ttft=  1.07 out= 512/512  dec= 110.5 t/s prompt=45467 cached=44992
+    s1 t22 * ttft= 21.19 out= 274/512  dec= 120.5 t/s prompt=23754 cached=22464
+    s3 t26 * ttft=  8.77 out= 512/512  dec= 114.9 t/s prompt=41558 cached=40544
+    s2 t20 * ttft= 20.62 out= 512/512  dec= 110.7 t/s prompt=44821 cached=39968
+    s3 t27 * ttft=  7.83 out= 158/158  dec= 100.1 t/s prompt=41982 cached=41536
+    s1 t23 * ttft= 15.01 out= 512/512  dec= 110.9 t/s prompt=24428 cached=23744
+    s2 t21 * ttft=  7.77 out= 442/512  dec= 141.7 t/s prompt=45945 cached=44800
+    s1 t24 * ttft=  4.29 out= 512/512  dec=  98.7 t/s prompt=25012 cached=24416
+    s2 t22 * ttft=  6.15 out= 169/169  dec= 133.5 t/s prompt=46647 cached=45920
+    s1 t25 * ttft=  2.07 out= 512/512  dec= 113.4 t/s prompt=25368 cached=24992
+    s2 t23 * ttft=  5.43 out= 335/335  dec= 100.3 t/s prompt=47558 cached=46624
+    s1 t26 * ttft=  4.44 out= 178/512  dec= 165.3 t/s prompt=26018 cached=25344
+    s2 t24 * ttft=  1.89 out=  94/128  dec= 181.0 t/s prompt=47906 cached=47552
+    s1 t27 * ttft=  1.10 out= 464/464  dec= 109.4 t/s prompt=26225 cached=25984
+    s2 t25 * ttft=  5.18 out= 215/512  dec= 146.9 t/s prompt=48894 cached=47872
+    s2 t26 * ttft=  1.05 out= 213/213  dec= 120.4 t/s prompt=50631 cached=48864
+    s2 t27 * ttft=  0.22 out= 382/382  dec= 138.7 t/s prompt=50847 cached=50624
+  wall_s                 231.7
+  agg_out_tps            92.46
+  turns_per_min          16.57
+  stream_tps_p50         118.63
+  ttft_p50               7.57
+  ttft_p90               21.19
+  turn_s_p50             9.42
+  prompt_p50             38320
+  cached_frac            0.97
+  hit_max_tokens         45
+  peak_wired_compr_gib   91.7
+  loadavg_start          2.43
+  loadavg_end            11.17

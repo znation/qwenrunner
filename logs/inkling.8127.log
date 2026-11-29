@@ -1,0 +1,4 @@
+0.03.119.912 I srv  llama_server: initializing ...
+0.03.119.919 I cmn  common_param: common_params_print_info: verbosity = 3 (adjust with the `-lv N` CLI arg)
+0.03.121.061 I srv  init_listene: The UI is disabled
+0.03.121.063 I srv  init_listene: Use --ui/--no-ui (or deprecated --webui/--no-webui) to enable/disable

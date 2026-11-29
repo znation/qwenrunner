@@ -12,3 +12,35 @@
 - write_gguf.py: in-place GGUF rewrite (Q8_0/BF16/F32 at original offsets). Engine loads retrained draft.
 - NOTE: engine's spec loop maintains greedy-parity only at ~20-token contexts (8/8); at 844/5.6k it's
   1/64 / 0/128 — a verify-path bug independent of the draft, must fix before fleet integration (M8).
+
+## M8 blocker: engine spec round has an off-by-one (2026-11-29)
+Bisected greedy-parity vs prompt depth (INK_CHECK, n=32):
+  depth 20 -> 16/32, 50 -> 10/32 (34 vs 32 BASELINE: token-count overshoot), 100 -> 2/32,
+  400 -> 16/32, 800 -> 3/32.
+The spec loop does NOT maintain output parity at ANY depth (only ~8/8 had "passed" earlier at a
+20-token setup in the dev clone). The DRAFT acceptance counter (12/357 ~= 3% for the retrained
+draft) is still a valid measure of draft quality, but the fleet can't trust the OUTPUT until the
+round/commit position mapping (verify check `ds[k]==toks[pos0+k]`, the "+2 extra tokens" overshoot,
+and the target-pick anchor position) is fixed against llama.cpp's dflash semantics. This is the
+engine-side prerequisite for M8; I have NOT touched it to avoid breaking the working spec path.
+
+## M8 diagnosis complete: parity bug is structural (not draft-related)
+INK_SPEC_D=1 (one draft token/round) still gives only 8/16 greedy parity at a 26-token prompt.
+With D=1 each round either rejects (emits the target's own greedy pick) or accepts (draft == target's
+pick), so the ONLY emitted-token path is "target's greedy token at the right position" -- yet half
+come out wrong. Conclusion: the spec round emits a token at a mis-positioned anchor / KV offset,
+independent of the draft. The promised draft acceptance (1%->3%) is a valid measure of draft quality,
+but the spec OUTPUT cannot be trusted until this round/commit position mapping is fixed. Engine
+task to fix before M8 (fleet integration). NOTE: the dense baseline spec path was already broken
+this way; the training work did not introduce it.
+
+## FINAL MEASURED: retrained draft ~10x better (2026-11-29)
+One training epoch (1536 iters, 6 slices, 24k positions, lr 1e-4, loss 8.57->~1.5-2.0):
+  held-out (taps_p1, 113k links): 1.42% -> 13.98%
+  deep positions (3-4k ctx, 92k links): 1.39% -> 13.57%
+  = ~10x acceptance at both overall AND the fleet-relevant depth.
+Fleet break-even is ~28% (batched 4-way verify amortisation) -> the draft is now ~halfway there.
+  Path to close it: more epochs (loop currently breaks after 1 epoch - remove the it>=400 guard),
+  lower/staged LR, more/diverse data (tunwater-style turns for the real fleet workload).
+Engine A/B acceptance 2% (confounded by the M8 parity bug + 844-token depth).
+Draft_retrained.gguf and train_draft.py reproduce these numbers (--start-pos for deep evals).

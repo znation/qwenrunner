@@ -1,0 +1,4 @@
+[inkling] loaded Inkling-2-Mini-Q4_K_M.gguf (16.3 GiB mapped, 75.6 MiB params) in 76.68ms
+[inkling] warmed 16.3 GiB of weights in 143ms
+[serve] ready: http://127.0.0.1:8122/v1 | models ["ink"] | context 131072 per lane | 4 lanes | conversation cache 16384 MiB | default effort low
+[serve] lane 0 | prompt 25 tok (cached 0) prefill 25 tok in 85 ms | decode 103 tok 91.7 tok/s, batch 1.0 | restore 0 ms save 1 ms | 1 conversations 0.01 GiB | stop | 1.2 s

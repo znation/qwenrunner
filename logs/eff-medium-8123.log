@@ -1,0 +1,67 @@
+[inkling] loaded Inkling-2-Mini-Q4_K_M.gguf (16.3 GiB mapped, 75.6 MiB params) in 1.56s
+[inkling] warmed 16.3 GiB of weights in 141ms
+[serve] ready: http://127.0.0.1:8123/v1 | models ["ink"] | context 131072 per lane | 4 lanes | conversation cache 16384 MiB | default effort medium
+[serve] lane 1 | prompt 6645 tok (cached 0) prefill 6645 tok in 5786 ms | decode 59 tok 3.6 tok/s, batch 3.5 | restore 0 ms save 41 ms | 4 conversations 1.75 GiB | tool_calls | 28.5 s
+[serve] lane 2 | prompt 10288 tok (cached 0) prefill 10288 tok in 4010 ms | decode 52 tok 3.5 tok/s, batch 3.8 | restore 0 ms save 49 ms | 4 conversations 1.81 GiB | tool_calls | 31.0 s
+[serve] lane 0 | prompt 9753 tok (cached 0) prefill 9753 tok in 5515 ms | decode 110 tok 3.5 tok/s, batch 3.5 | restore 0 ms save 52 ms | 4 conversations 1.84 GiB | tool_calls | 36.8 s
+[serve] lane 1 | prompt 8450 tok (cached 6644, restored) prefill 1806 tok in 1878 ms | decode 67 tok 9.3 tok/s, batch 4.0 | restore 28 ms save 24 ms | 4 conversations 1.86 GiB | tool_calls | 9.3 s
+[serve] lane 3 | prompt 9747 tok (cached 0) prefill 9747 tok in 5240 ms | decode 119 tok 7.1 tok/s, batch 3.9 | restore 0 ms save 54 ms | 4 conversations 1.92 GiB | tool_calls | 33.4 s
+[serve] lane 2 | prompt 11243 tok (cached 10287, restored) prefill 956 tok in 1063 ms | decode 91 tok 12.3 tok/s, batch 3.9 | restore 30 ms save 33 ms | 4 conversations 1.93 GiB | tool_calls | 8.5 s
+[serve] lane 1 | prompt 10508 tok (cached 8449, restored) prefill 2059 tok in 722 ms | decode 37 tok 22.9 tok/s, batch 3.9 | restore 15 ms save 26 ms | 4 conversations 1.95 GiB | tool_calls | 2.4 s
+[serve] lane 1 | prompt 11449 tok (cached 10507, restored) prefill 942 tok in 336 ms | decode 54 tok 33.0 tok/s, batch 4.0 | restore 13 ms save 33 ms | 4 conversations 1.98 GiB | tool_calls | 2.0 s
+[serve] lane 3 | prompt 10163 tok (cached 9746, restored) prefill 417 tok in 187 ms | decode 113 tok 26.0 tok/s, batch 4.0 | restore 33 ms save 8 ms | 4 conversations 2.00 GiB | tool_calls | 4.6 s
+[serve] lane 0 | prompt 10489 tok (cached 9752, restored) prefill 737 tok in 338 ms | decode 153 tok 21.2 tok/s, batch 3.9 | restore 49 ms save 29 ms | 4 conversations 2.00 GiB | tool_calls | 7.6 s
+[serve] lane 1 | prompt 12019 tok (cached 11448, restored) prefill 571 tok in 247 ms | decode 56 tok 6.9 tok/s, batch 3.9 | restore 17 ms save 25 ms | 4 conversations 2.18 GiB | tool_calls | 8.3 s
+[serve] lane 1 | prompt 12487 tok (cached 12018, restored) prefill 469 tok in 698 ms | decode 84 tok 7.2 tok/s, batch 4.0 | restore 21 ms save 34 ms | 4 conversations 2.20 GiB | tool_calls | 12.3 s
+[serve] lane 0 | prompt 13586 tok (cached 10488, restored) prefill 3098 tok in 2565 ms | decode 141 tok 8.2 tok/s, batch 4.0 | restore 22 ms save 45 ms | 4 conversations 2.23 GiB | tool_calls | 20.1 s
+[serve] lane 2 | prompt 11925 tok (cached 11242, restored) prefill 683 tok in 269 ms | decode 266 tok 10.2 tok/s, batch 3.9 | restore 17 ms save 24 ms | 4 conversations 2.26 GiB | tool_calls | 26.4 s
+[serve] lane 1 | prompt 13542 tok (cached 12486, restored) prefill 1056 tok in 481 ms | decode 117 tok 21.8 tok/s, batch 4.0 | restore 21 ms save 34 ms | 4 conversations 2.35 GiB | tool_calls | 5.9 s
+[serve] lane 2 | prompt 14878 tok (cached 11924, restored) prefill 2954 tok in 1087 ms | decode 105 tok 24.7 tok/s, batch 4.0 | restore 32 ms save 41 ms | 4 conversations 2.43 GiB | tool_calls | 5.5 s
+[serve] lane 0 | prompt 14688 tok (cached 13585, restored) prefill 1103 tok in 461 ms | decode 158 tok 17.0 tok/s, batch 3.9 | restore 22 ms save 31 ms | 4 conversations 2.53 GiB | tool_calls | 9.8 s
+[serve] lane 1 | prompt 16190 tok (cached 13541, restored) prefill 2649 tok in 967 ms | decode 97 tok 15.0 tok/s, batch 3.9 | restore 26 ms save 39 ms | 4 conversations 2.61 GiB | tool_calls | 7.5 s
+[serve] lane 1 | prompt 17147 tok (cached 16189, restored) prefill 958 tok in 398 ms | decode 122 tok 19.8 tok/s, batch 4.0 | restore 34 ms save 35 ms | 4 conversations 2.63 GiB | tool_calls | 6.6 s
+[serve] lane 0 | prompt 17253 tok (cached 14687, restored) prefill 2566 tok in 1035 ms | decode 153 tok 17.4 tok/s, batch 4.0 | restore 19 ms save 46 ms | 4 conversations 2.67 GiB | tool_calls | 10.0 s
+[serve] lane 3 | prompt 13052 tok (cached 10162, restored) prefill 2890 tok in 1078 ms | decode 512 tok 12.2 tok/s, batch 4.0 | restore 8 ms save 54 ms | 4 conversations 2.70 GiB | tool_calls | 43.1 s
+[serve] lane 0 | prompt 18201 tok (cached 17252, restored) prefill 949 tok in 369 ms | decode 137 tok 29.4 tok/s, batch 4.0 | restore 23 ms save 37 ms | 4 conversations 2.72 GiB | tool_calls | 5.1 s
+[serve] lane 1 | prompt 18402 tok (cached 17146, restored) prefill 1256 tok in 906 ms | decode 163 tok 23.0 tok/s, batch 4.0 | restore 43 ms save 41 ms | 4 conversations 2.81 GiB | tool_calls | 8.1 s
+[serve] lane 2 | prompt 17926 tok (cached 14877, restored) prefill 3049 tok in 1078 ms | decode 342 tok 17.8 tok/s, batch 4.0 | restore 27 ms save 44 ms | 4 conversations 2.81 GiB | tool_calls | 20.4 s
+[serve] lane 3 | prompt 13802 tok (cached 13051, restored) prefill 751 tok in 273 ms | decode 128 tok 19.5 tok/s, batch 3.9 | restore 23 ms save 11 ms | 4 conversations 2.91 GiB | length | 6.9 s
+[serve] lane 1 | prompt 20069 tok (cached 18401, restored) prefill 1668 tok in 644 ms | decode 103 tok 15.6 tok/s, batch 3.9 | restore 21 ms save 55 ms | 4 conversations 3.03 GiB | tool_calls | 7.3 s
+[serve] lane 0 | prompt 21067 tok (cached 18200, restored) prefill 2867 tok in 1062 ms | decode 128 tok 13.9 tok/s, batch 3.9 | restore 31 ms save 50 ms | 4 conversations 3.10 GiB | tool_calls | 10.4 s
+[serve] lane 1 | prompt 22377 tok (cached 20068, restored) prefill 2309 tok in 1027 ms | decode 98 tok 15.9 tok/s, batch 4.0 | restore 34 ms save 54 ms | 4 conversations 3.17 GiB | tool_calls | 7.3 s
+[serve] lane 0 | prompt 23483 tok (cached 21066, restored) prefill 2417 tok in 1071 ms | decode 138 tok 18.4 tok/s, batch 3.6 | restore 38 ms save 72 ms | 4 conversations 3.17 GiB | tool_calls | 8.7 s
+[serve] lane 2 | prompt 19493 tok (cached 17925, restored) prefill 1568 tok in 617 ms | decode 267 tok 15.6 tok/s, batch 3.7 | restore 22 ms save 53 ms | 4 conversations 3.22 GiB | length | 17.9 s
+[serve] lane 3 | prompt 17640 tok (cached 13801, restored) prefill 3839 tok in 1305 ms | decode 250 tok 15.8 tok/s, batch 3.7 | restore 15 ms save 29 ms | 4 conversations 3.26 GiB | length | 17.3 s
+[serve] lane 3 | prompt 18828 tok (cached 17639, restored) prefill 1189 tok in 475 ms | decode 46 tok 39.5 tok/s, batch 3.0 | restore 14 ms save 27 ms | 4 conversations 3.29 GiB | tool_calls | 1.7 s
+[serve] lane 1 | prompt 24972 tok (cached 23482, restored) prefill 1490 tok in 631 ms | decode 130 tok 24.5 tok/s, batch 2.9 | restore 52 ms save 72 ms | 4 conversations 3.36 GiB | tool_calls | 6.1 s
+[serve] lane 2 | prompt 20784 tok (cached 19492, restored) prefill 1292 tok in 518 ms | decode 162 tok 23.0 tok/s, batch 2.9 | restore 33 ms save 33 ms | 4 conversations 3.47 GiB | tool_calls | 7.6 s
+[serve] lane 2 | prompt 21132 tok (cached 20783, restored) prefill 349 tok in 216 ms | decode 56 tok 38.3 tok/s, batch 3.0 | restore 13 ms save 40 ms | 4 conversations 3.48 GiB | tool_calls | 1.7 s
+[serve] lane 3 | prompt 22527 tok (cached 21131, restored) prefill 1396 tok in 589 ms | decode 110 tok 37.8 tok/s, batch 3.0 | restore 100 ms save 62 ms | 4 conversations 3.52 GiB | tool_calls | 3.7 s
+[serve] lane 1 | prompt 28394 tok (cached 24971, restored) prefill 3423 tok in 1378 ms | decode 226 tok 30.5 tok/s, batch 3.0 | restore 34 ms save 66 ms | 4 conversations 3.55 GiB | tool_calls | 8.9 s
+[serve] lane 2 | prompt 23440 tok (cached 22526, restored) prefill 914 tok in 404 ms | decode 82 tok 23.8 tok/s, batch 3.0 | restore 80 ms save 68 ms | 4 conversations 3.62 GiB | tool_calls | 3.9 s
+[serve] lane 1 | prompt 30917 tok (cached 28393, restored) prefill 2524 tok in 1191 ms | decode 195 tok 32.6 tok/s, batch 3.0 | restore 45 ms save 85 ms | 4 conversations 3.69 GiB | tool_calls | 7.3 s
+[serve] lane 0 | prompt 21041 tok (cached 18827, restored) prefill 2214 tok in 858 ms | decode 512 tok 27.0 tok/s, batch 3.0 | restore 24 ms save 24 ms | 4 conversations 3.70 GiB | length | 19.9 s
+[serve] lane 3 | prompt 25465 tok (cached 23439, restored) prefill 2026 tok in 801 ms | decode 176 tok 23.6 tok/s, batch 3.0 | restore 34 ms save 44 ms | 4 conversations 3.89 GiB | length | 8.4 s
+[serve] lane 2 | prompt 31531 tok (cached 30916, restored) prefill 615 tok in 331 ms | decode 83 tok 12.4 tok/s, batch 2.8 | restore 115 ms save 64 ms | 4 conversations 4.06 GiB | tool_calls | 7.2 s
+[serve] lane 1 | prompt 31019 tok (cached 25464, restored) prefill 5555 tok in 2119 ms | decode 233 tok 46.2 tok/s, batch 2.1 | restore 16 ms save 75 ms | 4 conversations 4.06 GiB | length | 7.3 s
+[serve] lane 0 | prompt 27273 tok (cached 21040, restored) prefill 6233 tok in 2357 ms | decode 429 tok 42.6 tok/s, batch 1.7 | restore 13 ms save 42 ms | 4 conversations 4.06 GiB | length | 12.6 s
+[serve] lane 3 | prompt 27520 tok (cached 27272, restored) prefill 248 tok in 188 ms | decode 43 tok 76.7 tok/s, batch 1.0 | restore 166 ms save 19 ms | 4 conversations 4.07 GiB | tool_calls | 0.9 s
+[serve] lane 2 | prompt 29115 tok (cached 27519, restored) prefill 1596 tok in 546 ms | decode 315 tok 77.5 tok/s, batch 1.0 | restore 36 ms save 18 ms | 4 conversations 4.12 GiB | tool_calls | 4.7 s
+[serve] lane 0 | prompt 31287 tok (cached 29114, restored) prefill 2173 tok in 806 ms | decode 512 tok 78.1 tok/s, batch 1.0 | restore 96 ms save 72 ms | 4 conversations 4.19 GiB | length | 7.5 s
+[serve] lane 1 | prompt 34196 tok (cached 31286, restored) prefill 2910 tok in 1033 ms | decode 197 tok 75.3 tok/s, batch 1.0 | restore 45 ms save 92 ms | 4 conversations 4.27 GiB | length | 3.8 s
+[serve] lane 0 | prompt 32350 tok (cached 31530, restored) prefill 820 tok in 399 ms | decode 63 tok 22.9 tok/s, batch 4.0 | restore 63 ms save 69 ms | 4 conversations 4.41 GiB | tool_calls | 3.6 s
+[serve] lane 0 | prompt 33229 tok (cached 32349, restored) prefill 880 tok in 361 ms | decode 65 tok 27.9 tok/s, batch 4.0 | restore 33 ms save 22 ms | 4 conversations 4.43 GiB | tool_calls | 2.7 s
+[serve] lane 0 | prompt 35217 tok (cached 33228, restored) prefill 1989 tok in 827 ms | decode 119 tok 28.6 tok/s, batch 4.0 | restore 30 ms save 65 ms | 4 conversations 4.49 GiB | tool_calls | 5.1 s
+[serve] lane 0 | prompt 37565 tok (cached 35216, restored) prefill 2349 tok in 1102 ms | decode 113 tok 27.9 tok/s, batch 4.0 | restore 53 ms save 95 ms | 4 conversations 4.56 GiB | tool_calls | 5.3 s
+[serve] lane 3 | prompt 24044 tok (cached 22376, restored) prefill 1668 tok in 528 ms | decode 417 tok 22.8 tok/s, batch 3.9 | restore 43 ms save 16 ms | 4 conversations 4.56 GiB | tool_calls | 18.8 s
+[serve] lane 1 | prompt 35453 tok (cached 34195, restored) prefill 1258 tok in 600 ms | decode 473 tok 23.5 tok/s, batch 3.7 | restore 36 ms save 65 ms | 4 conversations 4.70 GiB | tool_calls | 21.6 s
+[serve] lane 2 | prompt 31550 tok (cached 31018, restored) prefill 532 tok in 299 ms | decode 512 tok 21.8 tok/s, batch 3.7 | restore 52 ms save 57 ms | 4 conversations 4.78 GiB | length | 24.0 s
+[serve] lane 2 | prompt 33211 tok (cached 31549, restored) prefill 1662 tok in 701 ms | decode 54 tok 34.6 tok/s, batch 3.0 | restore 41 ms save 46 ms | 4 conversations 4.83 GiB | tool_calls | 2.4 s
+[serve] lane 0 | prompt 34342 tok (cached 33210, restored) prefill 1132 tok in 559 ms | decode 199 tok 35.4 tok/s, batch 3.0 | restore 20 ms save 60 ms | 4 conversations 4.86 GiB | tool_calls | 6.2 s
+[serve] lane 3 | prompt 28329 tok (cached 24043, restored) prefill 4286 tok in 1796 ms | decode 512 tok 28.3 tok/s, batch 3.0 | restore 15 ms save 20 ms | 4 conversations 4.92 GiB | length | 20.0 s
+[serve] lane 1 | prompt 38192 tok (cached 35452, restored) prefill 2740 tok in 1198 ms | decode 487 tok 28.6 tok/s, batch 3.0 | restore 73 ms save 86 ms | 4 conversations 4.98 GiB | tool_calls | 18.4 s
+[serve] lane 2 | prompt 36215 tok (cached 34341, restored) prefill 1874 tok in 842 ms | decode 236 tok 29.8 tok/s, batch 3.0 | restore 38 ms save 88 ms | 4 conversations 4.99 GiB | tool_calls | 8.9 s
+[serve] lane 1 | prompt 38434 tok (cached 38191, restored) prefill 243 tok in 230 ms | decode 391 tok 45.8 tok/s, batch 2.1 | restore 72 ms save 67 ms | 4 conversations 4.99 GiB | tool_calls | 8.8 s
+[serve] lane 3 | prompt 30381 tok (cached 28328, restored) prefill 2053 tok in 878 ms | decode 512 tok 39.1 tok/s, batch 2.1 | restore 18 ms save 32 ms | 4 conversations 5.08 GiB | length | 14.1 s
+[serve] lane 0 | prompt 41371 tok (cached 38433, restored) prefill 2938 tok in 1332 ms | decode 512 tok 42.8 tok/s, batch 2.0 | restore 76 ms save 117 ms | 4 conversations 5.16 GiB | length | 13.5 s
+[serve] lane 2 | prompt 33028 tok (cached 30380, restored) prefill 2648 tok in 1037 ms | decode 512 tok 50.5 tok/s, batch 1.8 | restore 43 ms save 23 ms | 4 conversations 5.16 GiB | length | 11.3 s
