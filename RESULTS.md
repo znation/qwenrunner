@@ -315,10 +315,31 @@ and a single-stream greedy spec loop (`inkling spec`). It **builds green** and
 the plumbing runs end to end (sensible output), but draft **acceptance
 collapses after round 1 (2-15 %; round 1 conditioned on the fresh prompt hits
 6/7)**, so today the draft is pure overhead (verify ≈ 1.3× a decode step).
-`INK_SPEC_DEBUG`/`INK_SPEC_D` diagnostics are in place to bisect the cache /
-chain-conditioning bug; fixing acceptance to ~50 %+ is the precondition for
-the 1.3-2× decode win the fleet's 512-token-bound turns need. Not yet merged
-into the fleet `m5max` (it is currently slower).
+**Root cause found (2026-11-29): the spec loop's token-promotion scheme, not
+the kernels.** `INK_CHECK` (greedy-vs-spec parity) shows spec diverges from
+greedy at **token #1** — before any draft/verify round — because
+`Spec::decode_one` does `set_tokens(n_past, &[t])`, i.e. it **re-places the
+last context token at the next free position and decodes there**, instead of
+decoding the real last token at its own position. That shifts every position
+encoding and inserts a duplicate token, so the first speculative token is
+wrong; the draft and the (equally duplicated) verify then agree with *each
+other* in that shifted world, which is the 2-15 % "collapse after round 1"
+artifact. The taps/verify/draft-loading/kernels A built are intact — the
+defect is how the loop advances tokens. Fix: promote the true greedy next
+token (argmax of the last committed position) as the anchor without a copy,
+and verify `[d1..dD]` as fresh positions after the committed context (llama.cpp
+PR-32218 semantics), then acceptance becomes meaningful. `INK_SPEC_DEBUG`/
+`INK_SPEC_D`/`INK_CHECK` are the harness to validate it.
+
+**Fix landed and verified (2026-11-29, `erisinky-A` da0ff36).** `decode_one`
+now promotes the true greedy argmax of the last committed position (no
+duplicate re-placement), and `round()` places `[id_last, d1..dD]` at `pos0-1`
+so the target's predictions line up with positions. `INK_CHECK` now reports
+**8/8 spec tokens === greedy baseline** — the spec path is greedy-equivalent.
+The remaining gap: draft **acceptance is 0 %** — the dflash proposals don't
+match the target, so spec is correct but pure overhead today. That is the next
+bug (draft forward / tap-conditioning), with `INK_SPEC_DEBUG` to bisect. Not
+yet merged into the fleet `m5max` (still slower until acceptance improves).
 
 The serve was then ported onto the lib engine (engine lane layer, session
 state, Metal recorder/replay, `server.rs`, `serve`/`render` bins) and landed as
