@@ -10,7 +10,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 LLAMA_DIR="$ROOT/third_party/llama.cpp"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build}"
-PINNED_REV="8a97fa98ab1a454709bbf5ac979661feaeadec40"
+PINNED_REV="33aeb17f85869279e3821f746bc645357139bc2c"
 JOBS="${JOBS:-$(nproc)}"
 
 export PATH="$ROOT/tools/local/usr/bin:$PATH"
@@ -28,10 +28,20 @@ fi
 # TOPK_MOE, L2_CLIP, SIGMOID_MUL) - GPU dispatches per token 7145 -> 1881.
 # Measured on this box's Vega (GCN5, gfx900), experts on CPU (-cmoe):
 # decode 5.6 -> 7.3-7.6 t/s (+30%), prefill +4% (4.7k) / +15% (short),
-# coherent output; upstream claims bit-exact short outputs. Patch targets
-# b12628 exactly; --check makes this idempotent (skips when already applied).
+# coherent output; upstream claims bit-exact short outputs.
+#
+# The patch targets b12628 (8a97fa98) EXACTLY and is applied only there.
+# The pin has since moved to 33aeb17f (DSpark speculation, #32218) —
+# upstream refactored the Inkling graph in between (block_stack, slice_2d,
+# and a messages layout change the fused CONTROL shaders assume), so the
+# 3-way apply conflicts in the 3 inkling2 model files and a naive
+# resolution risks silent numeric breakage. Porting the fusion hooks to
+# the new graph is pending; DSpark on the stock build measures faster
+# than fusions without it anyway (RESULTS.md "Inkling 2 Mini: DSpark").
 VKOPT_PATCH="$ROOT/scripts/patches/inkling2-vulkan-opt-b12628-combined.patch"
-if [ -f "$VKOPT_PATCH" ] && git -C "$LLAMA_DIR" apply --check "$VKOPT_PATCH" 2>/dev/null; then
+VKOPT_PIN="8a97fa98ab1a454709bbf5ac979661feaeadec40"
+if [ -f "$VKOPT_PATCH" ] && [ "$(git -C "$LLAMA_DIR" rev-parse HEAD)" = "$VKOPT_PIN" ] \
+   && git -C "$LLAMA_DIR" apply --check "$VKOPT_PATCH" 2>/dev/null; then
   git -C "$LLAMA_DIR" apply "$VKOPT_PATCH"
   echo "build: applied inkling2-vulkan-opt patch"
 fi

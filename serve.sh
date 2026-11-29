@@ -123,7 +123,20 @@ fi
 if [ "$INKLING" = 1 ]; then
     ALIAS="${ALIAS:-Inkling-2-Mini}"
     MMPROJ="${MMPROJ:-$ROOT/models/mmproj-Inkling-2-Mini-BF16.gguf}"
-    MTP="${MTP:-0}"
+    # DSpark speculation (RESULTS.md "Inkling 2 Mini: DSpark"): lossless,
+    # measured 9.5-10.9 t/s decode vs 9.27 fused-no-spec / 5.6 stock-no-spec;
+    # acceptance 0.61-0.86, mean 2.8-3.5 drafted tokens per verify. The
+    # drafter is 0.4 GB on the Vega. MTP=0 disables.
+    MTP="${MTP:-1}"
+    SPEC_TYPE="${SPEC_TYPE:-draft-dspark}"
+    MD="${MD:-$ROOT/models/dspark-Inkling-2-Mini-Q8_0.gguf}"
+    # Drafter weights on the CPU (NGLD=0): on the GPU they cost ~+1500 MiB
+    # device-side and breach the 5500 cap under guard; on the CPU the device
+    # cost is only the DFlash feature buffers + draft KV (~+480 MiB) and
+    # decode measures 10.2 vs 12.8 t/s at GPU placement — which does not fit.
+    NGLD="${NGLD:-0}"
+    DNMAX="${DNMAX:-3}"
+    DPMIN="${DPMIN:-0.00}"
     # REQUIREMENT: at least 64k context per agent (see README "Inkling 2
     # Mini"). Shipped: TWO 64k slots (CTX=131072 NP=2) — measured ~3410 MiB
     # of the Vega at -ub 64 (verified live under guard: 3410 + 946 desktop
@@ -225,6 +238,7 @@ EFFORT="${EFFORT:-low}"
 # The chain length and early-stop (DNMAX/DPMIN below) are the one part of this
 # that upstream's defaults get wrong for this host — see the block at DNMAX.
 MTP="${MTP:-1}"
+SPEC_TYPE="${SPEC_TYPE:-draft-mtp}"
 MD="${MD:-$ROOT/models/mtp-Qwen3.8-27B-Q4_0.gguf}"
 DEVD="${DEVD:-Vulkan0}"
 NGLD="${NGLD:-99}"
@@ -347,7 +361,17 @@ else
                 l="${rung%%:*}" u="${rung##*:}"
                 [ -n "${LOOP_LAYERS:-}" ] && [ "$l" != "$LOOP_LAYERS" ] && continue
                 [ -n "${UBATCH:-}" ] && [ "$u" != "$UBATCH" ] && continue
-                m="${VEGA_MODEL_MIB:-$(( 1264 + 61*NP + 9*CTX/1024 + 13*u*CTX_SLOT/65536 + 40 + 547*l ))}"
+                # DSpark adds device memory even with the drafter weights on
+                # the CPU (-ngld 0): DFlash target-feature buffers + draft KV
+                # measured ~+480 MiB at CTX=131072 (peak 4879 vs ~4400
+                # no-spec); with the drafter on the GPU it is ~+1500 and does
+                # not fit under the cap — NGLD=0 is the shipped default.
+                DRAFT_MIB=0
+                if [ "$MTP" = 1 ] && [ "$SPEC_TYPE" = draft-dspark ]; then
+                    DRAFT_MIB=480
+                    [ "${NGLD:-0}" != 0 ] && DRAFT_MIB=1500
+                fi
+                m="${VEGA_MODEL_MIB:-$(( 1264 + 61*NP + 9*CTX/1024 + 13*u*CTX_SLOT/65536 + 40 + 547*l + DRAFT_MIB ))}"
                 if [ $(( VEGA_USED + m + VEGA_RESERVE_MIB )) -le "$CAP" ]; then
                     DEV="Vulkan0" INK_LOOP="$l" INK_UB="$u" INK_MIB="$m"
                     break
@@ -558,7 +582,7 @@ if [ "$INKLING" = 1 ]; then
     echo "serve: Inkling MoE — experts on CPU (mmap, -cmoe); hot-expert VRAM cache ${MOE_CACHE_MIB} MiB (eGPU only); reasoning_effort=${EFFORT}; slot-similarity=${SPS}; cap=${CAP}MiB"
 fi
 if [ "$MTP" = 1 ]; then
-    echo "serve: mtp=on draft=$(basename "$MD") devd=$DEVD ngld=$NGLD ctkd=$DCTK ctvd=$DCTV n-max=$DNMAX p-min=$DPMIN"
+    echo "serve: mtp=on type=$SPEC_TYPE draft=$(basename "$MD") devd=$DEVD ngld=$NGLD ctkd=$DCTK ctvd=$DCTV n-max=$DNMAX p-min=$DPMIN"
 else
     echo "serve: mtp=off"
 fi
@@ -590,7 +614,7 @@ echo "serve: MemAvailable ${AVAIL_MIB} MiB (need ${NEED_MIB} MiB, floor ${MIN_AV
 
 MTP_ARGS=()
 if [ "$MTP" = 1 ]; then
-    MTP_ARGS=(--spec-type draft-mtp -md "$MD" -devd "$DEVD" -ngld "$NGLD"
+    MTP_ARGS=(--spec-type "$SPEC_TYPE" -md "$MD" -devd "$DEVD" -ngld "$NGLD"
               -ctkd "$DCTK" -ctvd "$DCTV"
               --spec-draft-n-max "$DNMAX" --spec-draft-p-min "$DPMIN")
 fi

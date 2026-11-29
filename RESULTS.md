@@ -2392,3 +2392,38 @@ What follows for the lever list:
 * Pure-CPU rung shows the same signature (0.5 cores busy at 4.4 t/s):
   ggml's CPU path for this arch is dominated by tiny-op overhead too,
   not FLOPs.
+
+## Inkling 2 Mini: DSpark speculative decoding **[clean]**
+
+Upstream landed DSpark support (#32218, `33aeb17f`) — the drafter the
+model card ships (`dspark-Inkling-2-Mini-Q8_0.gguf`, 0.4 GB, lossless:
+standard speculative sampling over a DFlash + Markov-head drafter).
+Measured on the stock `33aeb17f` build, shipped flags, DPM high:
+
+| config | decode t/s | notes |
+|---|---:|---|
+| fused build, no spec (previous default) | 9.27 | b12628 + vkopt fusions |
+| stock, no spec | ~5.6 | 33aeb17f base |
+| stock + DSpark, drafter on GPU | 9.5–12.8 | acceptance 0.61–0.86, mean 2.8–3.5 drafted/verify |
+| stock + DSpark, drafter on CPU (`-ngld 0`) | 10.2 | **shipped** |
+
+VRAM is the deciding factor: the drafter on the GPU costs ~+1500 MiB
+device-side (weights + DFlash target-feature buffers + draft KV) — peak
+measured 5916 MiB, over the 5500 cap, and guard.py correctly killed the
+first shipped attempt (the launch fit check did not budget the drafter).
+With the drafter on the CPU the device cost is ~+480 MiB (peak 4879).
+The fit check now adds `DRAFT_MIB` (480 CPU drafter / 1500 GPU drafter)
+to the rung footprint, so the LOOP_LADDER adapts: `0:64` + DSpark at a
+light desktop, `0:32` when the desktop holds more VRAM — at `0:32`
+prefill drops to ~15 t/s (dispatch-bound, same disease as decode) from
+~24–30 at `0:64`.
+
+Shipped: pin `33aeb17f` (stock — the fusion patch does not port: upstream
+refactored the Inkling graph in between — `block_stack`, `slice_2d`, and
+a messages layout change the fused CONTROL shaders assume; a naive
+3-way resolution risks silent numeric breakage, so the port is pending).
+DSpark on by default (`MTP=1`, `SPEC_TYPE=draft-dspark`, `NGLD=0`,
+`DNMAX=3`); `MTP=0` restores plain decoding. The fusion and speculation
+levers attack the same per-token fixed cost (dispatch gaps) and should
+compound once the fusion is ported — that port is the top software
+follow-up.
