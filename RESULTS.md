@@ -327,18 +327,17 @@ half-activation/CS chain with the fp32 path, not just deleting the assert.
 
 ### Attempted fp32 B=1 port
 
-Ported the first full slice of the B=1 activation chain to fp32: QKV `q` /
-`gate` epilogues, `k_kvprep_wht_write` q read, tiered-SWA q/gate, sparse-WHT
-gate, attention outputs, and `k_wo_mv_hcs` input/output. Output is still
-`<|message_model|>!!!!!!!!` at 1.46 t/s. Skipping WO alone changes the garbage,
-skipping WO+GU yields mixed-language garbage at 21 t/s, and skipping attention
-still leaves `!!!!`; the corruption is spread across the compressed-KV
-attention, CS and MoE chain, not one read site.
+Ported the B=1 activation and WO chain to fp32: QKV `q`/`gate`, kvprep q,
+tiered-SWA q/gate, sparse-WHT gate, both attention outputs, and
+`k_wo_mv_hcs` input/output via `dot_q4k`. Output is still
+`<|message_model|>!!!!!!!!` at 1.46 t/s. Skipping WO+GU yields mixed-language
+garbage (21 t/s); skipping attention/WO/GU separately does not restore text.
 
-The remaining M5-specific pieces are FP16 `cs_pool_hcs`, half `qp/rp` and
-WHT-compressed KV pages in `k_attn_sparse_wht_b`, and the B=1 HCS kernels'
-half state. A correct port is a rewrite of those kernels together. Partial
-fp32 conversion is not sufficient and is not claimed as faster.
+The corruption is therefore in the compressed-KV/CS/HCS state, not a single
+activation read. Still M5-specific: FP16 `cs_pool_hcs` for SWA/WO/MoE-down
+state, half `qp`/`rp` and WHT-KV page layouts in `k_attn_sparse_wht_b`, and the
+CS ring/rotation in `k_broadcast_cs_hcs` / `k_state_upd_hcs`. Those must be
+rewritten together; the partial fp32 conversion is not valid throughput.
 
 The old dense hybrid remains the only correct M1 result: **12.26 t/s at 64k**.
 

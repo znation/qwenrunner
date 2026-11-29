@@ -860,7 +860,7 @@ index 3080a46..55214b4 100644
          let (cb, pinned) = self.encode_decode_step_impl(
              std::slice::from_mut(sess),
 diff --git a/src/main.rs b/src/main.rs
-index 5545d70..cc44ced 100644
+index 5545d70..ce19259 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -716,6 +716,7 @@ fn main() {
@@ -887,7 +887,7 @@ index 5545d70..cc44ced 100644
 +    let n = if o.n_set { o.n } else { 64 };
 +    let n_pages = o.ctx.div_ceil(64) + 8;
 +    let cfg = Kv256kConfig {
-+        max_active_batch: 1, max_ctx: o.ctx, page_toks: 64, kv_bits: std::env::var("KV_BITS").ok().and_then(|v| v.parse().ok()).unwrap_or(4), top_k_pages: o.topk_pages.max(1),
++        max_active_batch: 1, max_ctx: o.ctx, page_toks: std::env::var("KV_PAGE").ok().and_then(|v| v.parse().ok()).unwrap_or(64), kv_bits: std::env::var("KV_BITS").ok().and_then(|v| v.parse().ok()).unwrap_or(4), top_k_pages: o.topk_pages.max(1),
 +        use_centroids: std::env::var("KV_CENT").is_ok(), use_wht2_sketch: std::env::var("KV_NO_WHT2").is_err(),
 +        use_tiered_swa: std::env::var("KV_NO_TSWA").is_err(), swa_inner_fp16: std::env::var("KV_SWA8").is_err(),
 +        use_dc_mean: std::env::var("KV_DC").is_ok(),
