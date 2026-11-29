@@ -2513,3 +2513,30 @@ Shipped: `CTX=65536 NP=2 NGLD=99` (drafter on the Vega). 64k rungs:
 `contextWindow` → 32000. The dispatch-gap model predicts the aggregate
 gain grows with stream count until kernels saturate — np4 was unstable on
 the old build and is untested here; re-measure if a third worker appears.
+
+## Inkling 2 Mini: fusion vs batched shapes — the compound is closed **[clean]**
+
+Decisive test for fusing the DSpark verify graph (n_tokens 2–4): the
+ported fusion's win is entirely single-token. Paired no-DSpark
+measurements, CTX=65536 NP=2 (2-concurrent decode produces n=2 graphs —
+the same shape class as the DSpark verify):
+
+| build | solo | 2-conc aggregate |
+|---|---:|---:|
+| stock | 6.96–7.27 | 8.16–10.20 |
+| ported fusion | 7.74–8.13 | 8.51–10.67 |
+
+At batched shapes the advantage vanishes. Cause: the largest dispatch
+reduction (`ssm_conv_decode`, 192 convs) is gated on
+`n_seq_tokens == 1 && n_seqs == 1` — the recurrent short-conv state only
+slides within one token's window, so at verify shapes the graph reverts
+to the unfused 4-lag path (~3,000 extra dispatches), cancelling the
+savings. The batch-agnostic fusions (DEPTH_MIX, CONTROL, REL_BIAS,
+L2_CLIP, SITU, TOPK_MOE — their `can_fuse` conditions have no n_tokens
+gate) engage but are a minor share of kernel time.
+
+Generalizing `ssm_conv_decode` to batched sliding windows means a new
+recurrence-sensitive shader (token t's window includes tokens t-1..t-3
+of the same ubatch) for an estimated ~10–20% decode — poor return vs the
+eGPU. Line closed; the port stays on `inkling-vk2-port` as the no-spec
+rung and the base if upstream ever ships batched conv fusion.
