@@ -397,6 +397,21 @@ target's next tokens, so the block-attention is where the divergence is.
 Spec remains greedy-equivalent; acceptance 0 % is pinned to the block
 attention's mask-row forecast.
 
+**Correction (2026-11-29): the NO_MARKOV "exoneration" of the markov head was
+a misread — the markov head IS the predictor.** Measuring `base[0].argmax =
+150525` and `base[1].argmax = 33131` (neither is the true next token 200008)
+shows the raw target-LM-head "base" on the draft block rows is inherently weak
+(the block rows are the draft's internal states, not the target's final
+hidden states), so removing the markov leaves a meaningless base — the dull 1%
+is expected, not evidence. The predictions come from `bias = w2ᵀ·markov`
+added to that base. So d1's real cause is the **markov head producing
+bias that steers to 33131 instead of 200008** — in its `joint→gate/cand/state/
+markov` path or its inputs (w1(id_last), `f_rnn`, hidden, zero-init state).
+The j↔j-1 and P↔P-1 insensitivities are consistent with that (proposal
+dominated by w1+state, not hidden/ctx). Fix target = the markov head numerics,
+not the block attention — it needs a ground-truth numpy/l.cpp reference of the
+joint+RNN+w2 to pinpoint the exact numeric defect.
+
 The serve was then ported onto the lib engine (engine lane layer, session
 state, Metal recorder/replay, `server.rs`, `serve`/`render` bins) and landed as
 the fork's `m5max` (`de8bb83`). Same fleet replay on the ported build:
