@@ -95,7 +95,7 @@ context is `NP * CTX`.
 
 | lever | setting | evidence |
 |---|---|---|
-| engine | **llama.cpp** pinned `4af4bb6`, M1 matvec constants | only tested engine that loads Inkling 2 Mini and holds a 64k prompt with a correct output. Strata SQ-10 is faster (19.9 t/s) but clamps to 12k context; erisinky is faster at 64k (24.4 t/s) but produces degenerate output on M1; LAMQ OOMs at 8k. See "Engine experiments" below |
+| engine | **llama.cpp** pinned `4af4bb6`, M1 matvec constants | only tested engine that loads Inkling 2 Mini and holds a 64k prompt with a correct output. Strata SQ-10 is faster (19.9 t/s) but clamps to 12k context; erisinky's corrected decode path is 13.0 t/s at 64k, still below llama.cpp; LAMQ OOMs at 8k. See "Engine experiments" below |
 | weights | **UD-IQ2_XXS, 7.89 GiB** | Q2_K_XL (8.50 GiB) measures the same decode at 4×16k (15.55 vs 15.87 t/s) and has better Unsloth KLD (0.0595 vs 0.0726) / top-1 (91.6% vs 90.6%). At 2×64k it starts with q8 KV but OOMs during two concurrent 4k prefills; with q4 KV + ub128 it runs at 18.4 t/s aggregate (5% below IQ2) and prefills 12% faster. IQ1_S saves only 0.25 GiB |
 | slots × context | **1 × 65536** | per-stream default: 14.1 t/s. Two slots at 64k need ub64 and decode 9.6 t/s each (19.4 aggregate); 1×64k with ub128 is the fastest correct single stream. 4×64k does not fit |
 | ubatch | **128** (1 slot) | 1×64k q8 fits ub128. Two slots at 64k need ub64 for the graph compute buffer; q4 KV halves the cache and allows ub128 there |
@@ -128,13 +128,13 @@ because of context or correctness.
 |---|---:|---|---|
 | **llama.cpp IQ2_XXS (default)** | **14.1 t/s** | 64k | correct, ships |
 | Strata 0.1.67, native SQ-10, DSpark | **19.9 t/s** | **12,288 max** | engine auto-clamps 64k to 12,288 with q4 KV and one slot (3,776 with int8/two slots); SQ-10 weights are 9.75 GiB and 64k KV is 2.8 GiB, over the 11.84 GiB working set. Its GGUF path allocates a 15 GiB arena for IQ2 and OOMs |
-| erisinky (Rust + Metal, forked) | **24.4 t/s at 64k** | 64k | **wrong output on M1**: 54.8 t/s at short context, 40.4 at 4k, 29.9 at 23k, 24.4 at 64k, prefill 1,555 t/s; but every prompt decodes degenerate tokens (`!!!`) with greedy and sampling, split and single buffer, warmed and paged, batched and token-by-token prefill. Its kernels are validated on M5; the M1 tensor-accumulator layout warning is where it diverges. Rejected |
+| erisinky (Rust + Metal, forked) | **13.0 t/s at 64k** | 64k | correct after the 2026-11-29 decode-step fix (ring K/V write modulo, batched controllers); 19.1 t/s short, 16.6 at 5.6k, prefill 1,555 t/s. Still slower than llama.cpp at 64k, so not the default |
 | LAMQ 8.9 GB + DSpark | 16.1 t/s short, 2.4 at 4k | OOM at 8k | one request at a time, no long prompt |
 
 Strata is the fastest correct engine on this Mac but cannot hold the required
-context. erisinky is the fastest at 64k but not numerically correct on M1.
-Getting **15 t/s at 64k** would need one of those two fixed: an M1-correct
-erisinky prefill/decode path, or a Strata pack below ~9 GiB.
+context. erisinky is now correct at 64k but still slower than llama.cpp there.
+Getting **15 t/s at 64k** would need more erisinky kernel work (the exact
+3-pass non-attention floor is ~15.6 t/s) or a Strata pack below ~9 GiB.
 
 ## Clients
 
@@ -204,7 +204,7 @@ GGML_METAL_PATH_RESOURCES=$HOME/opt/llama-cpp/build/bin \
   cache. This is the dominant cost for long sessions.
 * **One correct 64k stream tops out at 14.1 t/s wire (15.3 engine timing).**
   The two engines that beat 15 t/s on this Mac fail the requirement: Strata is
-  clamped to 12k, erisinky outputs garbage on M1. 2 × 64k is the practical
+  clamped to 12k, erisinky is correct at 13.0 t/s but slower. 2 × 64k is the practical
   ceiling (4 × 64k was not attempted; 4 × 32k OOMs at ub256).
 * **No quality evaluation was run.** The quant comparison uses Unsloth's
   published KLD/top-1 table, not task scores on this machine.

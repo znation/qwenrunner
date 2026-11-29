@@ -1,9 +1,20 @@
 
 ## Correct 64k result on M1 (2026-11-29)
 
-The dense M1 path is now the default on this branch: prefill-per-token
-hybrid + q1 decode, `INK_SPLITS=128`, warm-after, and decode MoE enabled when
-`hgemm == false`. No env flags are required.
+The M1 default is now the **pipelined decode-step path**, not the old
+prefill-per-token hybrid: q1 attention over the persistent K/V ring, separate
+top-k, and the batched loop controllers (`k_ctrl_apply_b`) with the
+prefill-style `k_gemm` projections. No env flags are required. `INK_STEP_DECODE=0`
+restores the old path.
+
+Two real bugs had kept this path from being usable on M1:
+
+* `k_kvprep_b` wrote ring K/V at the absolute position instead of `pos % cap`;
+  q1 read the ring modulo `cap`. Correct for the first 1024 tokens, wrong after.
+* the decode controller used `k_ctrl_apply` with raw 64-wide gain/forget
+  outputs. Replacing it with the same batched controller path the prefill uses
+  (`gemm_force` + `k_ctrl_apply_b`, all jobs in one dispatch) fixed the first
+  loop pass.
 
 ```sh
 ERISINKY_DIR=$HOME/opt/erisinky ./scripts/build_erisinky_m1.sh
@@ -21,10 +32,17 @@ Verified at **65,516 tokens**: coherent greedy continuation:
 !pip ...
 ```
 
-The same 16 greedy tokens were produced by the independent q1 and prefill
-attention paths. Controlled 5×24-token benchmark, same host and prompt:
-default **11.73–11.97 t/s** (median **11.85**); explicit flags **11.86–12.17**
-(median **12.05**).
+Controlled 3 x 24-token runs at 64k, same host and prompt:
+
+| path | decode t/s |
+|---|---:|
+| old prefill-per-token (`INK_STEP_DECODE=0`) | 11.56-11.89 (median 11.6) |
+| **new default decode-step** | **13.03-13.11 (median 13.05)** |
+
+That is **+12.5%**. At 5.6k the same path is **16.6 t/s** (old 15.0); at short
+context **19.1 t/s**. Greedy output is byte-identical between the two paths:
+24 tokens at 64k, 16 tokens at 5.6k, and 8 tokens at short context. The fix
+does not change the model: 3 loop passes, exact q1 attention.
 
 The earlier 8.38 vs 11.39 gap was the matvec default: `INK_MV_G1` is tested for
 presence, so `INK_MV_G1=0` actually enables the G1 path. M1 now enables G1 by
