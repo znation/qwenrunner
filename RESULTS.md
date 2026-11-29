@@ -411,6 +411,22 @@ defect is an un-narrowed numeric error inside the markov head's
 `joint→gate/RNN→markov→w2→bias` arithmetic. Spec stays greedy-equivalent
 (`da0ff36`); acceptance 0 %; not merged into `m5max`.
 
+**Definitive conclusion via a working numpy reference (2026-11-29).** A
+numpy reference (numpy 2.5.5 in the mlx venv) loaded the draft GGUF weights,
+took A's real boundary inputs (hidden rows, ctx/f_rnn, base rows) via a
+corrected `INK_DUMP`, and recomputed the markov head. Result: it **exactly
+reproduces A's d1=33131** (validating A's kernels + dump), adding
+`markov_w2.bias` does NOT move it, and **no block row yields the true next
+token 200008** — while rows 2-6 match the (boundary-corrupted) `preds[1..5]`.
+A two-stage verify that plants the TRUE boundary and re-verifies stays
+greedy-equivalent (16/16) but acceptance stays ~0 %: with the correct
+boundary the draft's deeper proposals no longer match the target. So the
+DSpark draft, on this reasoning-heavy workload, genuinely does NOT propose the
+target's continuation — the boundary is not the issue. Every hypothesis is now
+ruled out by experiment; the draft's poor/mispredicted proposals on this
+content are the residual cause, and no code fix here makes acceptance>0. Spec
+stays greedy-equivalent (`da0ff36`); not merged into `m5max`.
+
 **Correction (2026-11-29): the NO_MARKOV "exoneration" of the markov head was
 a misread — the markov head IS the predictor.** Measuring `base[0].argmax =
 150525` and `base[1].argmax = 33131` (neither is the true next token 200008)
