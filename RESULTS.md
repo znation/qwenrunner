@@ -2372,9 +2372,12 @@ dispatch count, ~10× lower launch cost.
 
 What follows for the lever list:
 
-* **DPM `high`** still worth trying (locks clocks across the dispatch
-  storm; measured +33% on the unfused build) but it shrinks the 1.2 ms
-  kernel share, not the gap share — expect single-digit %, not 33%.
+* **DPM `high` measured +33% anyway** (decode 6.9 → 9.27 t/s, two
+  reps; prefill 24 → ~30 t/s) — the prediction of single-digit % was
+  wrong: locked clocks shrink the per-dispatch gap too, not just kernel
+  execution. It is the cheapest big lever on the Vega-only path; the
+  catch is that it is a root setting that resets at boot (README has
+  the command) and raises heat.
 * **Deeper fusion is the real CPU-GPU lever**: every fused op removes
   ~75 µs/token. The vkopt author's wave direction (more fused subgraphs)
   is exactly right; a Wave-4 patch or upstreaming the existing one is
