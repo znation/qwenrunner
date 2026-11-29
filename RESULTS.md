@@ -3,9 +3,8 @@
 
 The M1 default is now the **pipelined decode-step path**, not the old
 prefill-per-token hybrid: q1 attention over the persistent K/V ring, separate
-top-k, and the batched loop controllers (`k_ctrl_apply_b`) with the
-prefill-style `k_gemm` projections. No env flags are required. `INK_STEP_DECODE=0`
-restores the old path.
+top-k, and the batched loop controllers (`k_ctrl_apply_b`). No env flags are
+required. `INK_STEP_DECODE=0` restores the old path.
 
 Two real bugs had kept this path from being usable on M1:
 
@@ -13,8 +12,10 @@ Two real bugs had kept this path from being usable on M1:
   q1 read the ring modulo `cap`. Correct for the first 1024 tokens, wrong after.
 * the decode controller used `k_ctrl_apply` with raw 64-wide gain/forget
   outputs. Replacing it with the same batched controller path the prefill uses
-  (`gemm_force` + `k_ctrl_apply_b`, all jobs in one dispatch) fixed the first
-  loop pass.
+  (`k_ctrl_apply_b`, all jobs in one dispatch) fixed the first loop pass.
+* the controller projections were still on the M1 `k_gemm_t` fallback. Moving
+  the down/gain/forget projections to the G1 matvec (`k_mv`) took the same
+  output from 13.0 to 16.2 t/s; controllers fell from ~18 ms to ~3 ms/token.
 
 ```sh
 ERISINKY_DIR=$HOME/opt/erisinky ./scripts/build_erisinky_m1.sh
@@ -37,12 +38,17 @@ Controlled 3 x 24-token runs at 64k, same host and prompt:
 | path | decode t/s |
 |---|---:|
 | old prefill-per-token (`INK_STEP_DECODE=0`) | 11.56-11.89 (median 11.6) |
-| **new default decode-step** | **13.03-13.11 (median 13.05)** |
+| decode-step, controllers on `k_gemm_t` | 13.03-13.11 (median 13.05) |
+| **new default, controllers on G1 `k_mv`** | **15.96-16.40 (median 16.2)** |
 
-That is **+12.5%**. At 5.6k the same path is **16.6 t/s** (old 15.0); at short
-context **19.1 t/s**. Greedy output is byte-identical between the two paths:
-24 tokens at 64k, 16 tokens at 5.6k, and 8 tokens at short context. The fix
+That is **+39% over the old path**. At 5.6k the same path is **22.2 t/s**
+(old 15.0); at short context **26.4 t/s**. Greedy output is byte-identical
+between the old and new paths: 24 tokens at 64k, 16 tokens at 5.6k. The fix
 does not change the model: 3 loop passes, exact q1 attention.
+
+Skip-mask profile of the 16.2 t/s path at 64k (24 tokens): attention+combine
+~19 ms, MoE ~18 ms, qkv ~5.5 ms, controllers ~3 ms, wo ~2.8 ms, lm_head ~2.4 ms,
+kvprep ~0.3 ms. Attention and MoE are the remaining 60% of the step.
 
 The earlier 8.38 vs 11.39 gap was the matvec default: `INK_MV_G1` is tested for
 presence, so `INK_MV_G1=0` actually enables the G1 path. M1 now enables G1 by
