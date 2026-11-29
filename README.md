@@ -1,20 +1,25 @@
 # qwenrunner
 
-A local inference stack for **Qwen3.8-Flash-Next** on an **Apple M5 Max with
-128 GB** of unified memory, tuned for one workload: the [tumwater](../tumwater)
-agent fleet, **four pi sessions at once** against one server. It runs
-[Splash](https://github.com/incoai/splash) on the GSQ-RCO GGUF at IQ3_S (83.6
-GB) with a Flash-Next DFlash2 drafter and vision on.
+A local inference stack on an **Apple M5 Max with 128 GB** of unified memory,
+tuned for one workload: the [tumwater](../tumwater) agent fleet, **four pi
+sessions at once** against one server. The default is **Inkling 2 Mini** on
+[**ErisInky**](https://github.com/znation/erisinky) (a Rust + Metal 4 engine
+that mmaps GGUF directly) — it measured Flash-Next-equal turn throughput at
+1/3 the memory with much better first-token time (RESULTS.md, "Inkling 2 Mini
+day 0"). The earlier default, **Qwen3.8-Flash-Next** on
+[Splash](https://github.com/incoai/splash), stays runnable as `ENGINE=splash`.
 
-Flash-Next is the 125B-A6B `qwen4_exp` preview: 48 layers of Gated DeltaNet +
-Qwen Sparse Attention feeding a 512-expert MoE (6B active per token), plus a 51B
-n-gram embedding table. Splash holds the ~49 GB of routed experts resident and
-streams the n-gram table and long-request KV from the SSD, which is how 83.6 GB
-of weights and 4 × 128k sessions fit in ~112 GiB of working set (93 GiB peak).
+Inkling 2 Mini (Thinking Machines, 2026-11-20, Apache 2.0) is a 26.4B / ~5.4B
+effective-active looped transformer: 24 physical layers run as 48 layer-visits
+(no RoPE; 5:1 sliding-window/full attention; 128-expert top-8 MoE), natively
+quantized NVFP4/MXFP8. We serve the `Q4_K_M` GGUF; 4 lanes decode in batched
+steps inside one process with a conversation-KV cache.
 
-The previous default, **Qwen3.8-27B** (a hybrid: 64 blocks, only 16 of them full
-attention, the rest Gated DeltaNet), is kept runnable via
-`MODEL=mlx-community/Qwen3.8-27B-4bit`.
+Flash-Next (125B-A6B `qwen4_exp`: 48 layers of Gated DeltaNet + Qwen Sparse
+Attention, 512-expert MoE, 6B active, plus a 51B n-gram table) at IQ3_S (83.6
+GB, ~93 GiB peak) is the Splash option — it out-performs on per-stream decode
+and quality, but needs ~3× the memory. The older 27B default (Qwen3.8-27B
+hybrid) is kept runnable via `MODEL=mlx-community/Qwen3.8-27B-4bit`.
 
 ## Result
 
@@ -25,8 +30,8 @@ table and method in [`RESULTS.md`](RESULTS.md), "Engine shoot-out".
 
 | engine (weights) | turns/min | aggregate out t/s | per-stream t/s | TTFT p50 / p90 |
 |---|---:|---:|---:|---:|
-| **Flash-Next IQ3_S (Splash 1.7.0 + DFlash2)**, `./serve.sh` | **16.6-17.7** | **92-101** | 119-127 | 7-7.6 / 20-21 s |
-| Inkling 2 Mini Q4_K_M (ErisInky fork, day 0), `ENGINE=erisinky` | 17.2 | 68 | 24 | 2.6 / 6.1 s |
+| Flash-Next IQ3_S (Splash 1.7.0 + DFlash2), `ENGINE=splash` | 16.6-17.7 | 92-101 | 119-127 | 7-7.6 / 20-21 s |
+| **Inkling 2 Mini Q4_K_M (ErisInky m5max), `./serve.sh`** | **17.2** | 68 | 24 | **2.6 / 6.1 s** |
 | Inkling 2 Mini IQ4_NL (llama.cpp, day 0), `ENGINE=inkling` | 7.3 | 30 | 13 | 5 / 13 s |
 | Splash 1.6.0 (Qwen3.8-27B MLX 4-bit + DFlash2), previous default | 15.0-16.0 | 64-72 | 27-34 | 2.2-3.4 / 10-14 s |
 | Kapitsa 0.2.31 (`27b` 4-bit + DFlash2, 4 slots) | 10.7-11.2 | 45-47 | 15 | 1.7-2.1 / 4.6 s |
@@ -34,16 +39,13 @@ table and method in [`RESULTS.md`](RESULTS.md), "Engine shoot-out".
 | oMLX 0.7.3 (MLX 4-bit + DFlash2) | 6.6 | 26 | 9 | 5.7 / 12.8 s |
 | mlx-serve 26.11.2, as previously shipped (`NP=2` cache budget) | 3.9 | 6 | 18 | 11.5 / 128 s |
 
-**Flash-Next is now the default** (row above): on the same 4-session, 128k
-tumwater replay it does ~10% more turns/min and ~50% more output t/s than the
-best 27B arm, at the cost of ~2.5× worse first-token time and 2× the memory.
+**Inkling 2 Mini on ErisInky is now the default** (bolded row), because on the
+same 4-session, 128k replay it matches Flash-Next's turn rate (17.2 vs 16.6-17.7
+turns/min) with 1/3 the memory (30 vs 93 GiB) and TTFT p90 6.1 s instead of
+20-21 s. It trades per-stream decode (24 vs 119) and Flash-Next's 125B-class
+quality for the memory and latency win; Flash-Next remains `ENGINE=splash`.
 
-The two **Inkling 2 Mini** rows are day-0 (Thinking Machines' looped
-transformer, 2026-11-20; 26.4B/5.4B active, Apache 2.0). On ErisInky's
-Rust+Metal OpenAI server (`znation/erisinky`@m5max, 4 batched lanes) it hits
-**Flash-Next's turn rate** (17.2 vs 16.6-17.7 turns/min) at 30 GiB and TTFT p90
-6 s, with Inkling's ~27B-class quality. llama.cpp main + the IQ4_NL GGUF is
-~2.3× slower in turns/min,
+The llama.cpp Inkling row (day 0, IQ4_NL) is ~2.3× slower in turns/min,
 ~3.3× slower in aggregate output and ~10× slower per stream than Flash-Next
 (no Metal speculative decoding exists for the looped arch yet), but uses 39 vs
 93 GiB and has better TTFT tails; it is only worth running if Flash-Next
@@ -58,7 +60,7 @@ throughput** on the same machine and the same model.
 
 | lever | setting | evidence |
 |---|---|---|
-| runtime | **Splash 1.6.0** (`ENGINE=splash`, default) | the only engine measured here whose speculative decoding stays on while four requests decode: its DFlash2 draft/verify cycle runs batched across all four lanes, so each stream keeps ~29 t/s at 40k depth beside three others. mlx-serve's speculation is a single-stream win (73 t/s alone) that falls to ~16 t/s per stream once sessions overlap; oMLX's batched DFlash runs at ~9 |
+| runtime | **Splash 1.6.0** (`ENGINE=splash`; historical 27B setting) | the only engine in the 27B shoot-out whose speculative decoding stays on while four requests decode: its DFlash2 draft/verify cycle runs batched across all four lanes, so each stream keeps ~29 t/s at 40k depth beside three others. mlx-serve's speculation is a single-stream win (73 t/s alone) that falls to ~16 t/s per stream once sessions overlap; oMLX's batched DFlash runs at ~9 |
 | weights | **`mlx-community/Qwen3.8-27B-4bit`** (affine 4-bit, 16.1 GB) | mxfp4 (15.2 GB) and GGUF UD-Q4_K_M measure the same on Splash: 16.3/15.6 and 14.7/15.7 turns/min against 15.0/15.7. Format is not a lever on this engine, so the affine build is kept |
 | drafter | `incoai/Qwen3.8-27B-DFlash2` | picked and downloaded by Splash itself |
 | concurrency | **4** (`NP=4`) | tumwater's fleet size. Splash decodes 4 lanes at once by design; a fifth request queues |
@@ -85,12 +87,24 @@ now sized from `NP`.
 
 ## Install
 
+The default engine is ErisInky (the `m5max` fork's `inkling` binary) and the
+Inkling 2 Mini `Q4_K_M` GGUF:
+
+```bash
+git clone --branch m5max https://github.com/znation/erisinky ~/opt/erisinky-fork
+cargo build --release --manifest-path ~/opt/erisinky-fork/Cargo.toml
+# model (17.5 GB) — first run downloads it via --cache-mib handling; or:
+# huggingface-cli download lmstudio-community/Inkling-2-Mini-GGUF Inkling-2-Mini-Q4_K_M.gguf --local-dir ~/opt/models
+```
+
+The Flash-Next @ Splash option needs:
+
 ```bash
 brew tap incoai/tap
 brew install incoai/tap/splash
 ```
 
-On its first start `serve.sh` downloads the Flash-Next weights (83.6 GB at
+On Splash's first start `serve.sh` downloads the Flash-Next weights (83.6 GB at
 IQ3_S) and the Flash-Next DFlash2 drafter into Splash's own store
 (`~/Library/Application Support/Splash/models`).
 
@@ -107,11 +121,11 @@ curl -sL https://github.com/ddalcu/mlx-serve/releases/latest/download/mlx-serve-
 ## Run
 
 ```bash
-./serve.sh                       # Splash, Flash-Next IQ3_S, 4 sessions, 128k, :8090
-MODEL=mlx-community/Qwen3.8-27B-4bit ./serve.sh   # the previous 27B default
+./serve.sh                       # default: Inkling 2 Mini (ErisInky), 4 lanes, :8090
+ENGINE=splash ./serve.sh         # Flash-Next IQ3_S on Splash, :8090
+MODEL=mlx-community/Qwen3.8-27B-4bit ./serve.sh   # 27B default (needs ENGINE=splash)
 ENGINE=mlx-serve ./serve.sh      # the older mlx-serve engine (27B, kept runnable)
 ENGINE=inkling ./serve.sh        # Inkling 2 Mini IQ4_NL on llama.cpp (day 0, text-only)
-ENGINE=erisinky ./serve.sh       # Inkling 2 Mini on ErisInky's OpenAI server (Rust+Metal, ~Flash-Next turn rate)
 ```
 
 OpenAI-compatible at `http://127.0.0.1:8090/v1`. Logs go to
@@ -124,13 +138,19 @@ mlx-serve.
 
 `pi` and `omp` are pointed at this server from their own configs:
 `~/.pi/agent/models.json` and `~/.omp/agent/models.yml`, provider `qwenrunner`,
-model id `Qwen3.8-27B-MLX-Serve-4bit`. The switch to Flash-Next needs **no
-client change**: `serve.sh` announces `Qwen3.8-Flash-Next` as primary and still
-accepts both old 27B ids. This matters because Splash rejects a model name it
-does not serve, with `model_not_found`. Vision is on (mmproj), so image and PDF
-input work.
+model id `Qwen3.8-27B-MLX-Serve-4bit`. The default engine (ErisInky) announces
+`Inkling-2-Mini` as primary and accepts both old 27B ids; `ENGINE=splash`
+announces `Qwen3.8-Flash-Next` and accepts the same old ids. So switching
+between the two needs **no client change** either way. This matters because
+both engines reject a model name they do not serve.
 
-Checked against Splash with the old id (`scripts/toolcall_smoke.py`):
+Vision differs between the two: the Splash/Flash-Next option runs the mmproj,
+so image and PDF input work there. The default Inkling-2-Mini `Q4_K_M` GGUF is
+**text-only** — an image/PDF turn would error; keep that in mind if the fleet
+sends them to the default engine.
+
+The Splash tool-call/reasoning behavior below was checked against Splash with
+the old id (`scripts/toolcall_smoke.py`):
 
 | field | value |
 |---|---|

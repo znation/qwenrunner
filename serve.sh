@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
-# serve.sh — serve Qwen-3.8-27B on this M5 Max for the tumwater fleet.
+# serve.sh — serve the tumwater fleet on this M5 Max (default: Inkling 2 Mini
+# on ErisInky; Flash-Next on Splash is ENGINE=splash).
 #
 # The only entry point. OpenAI-compatible on $PORT (8090), 128k context, four
 # concurrent sessions.
 #
-# Why this engine: measured on this machine by replaying real tumwater pi
-# sessions (scripts/tumwater_replay.py: 4 sessions at once, ~42k-token median
-# request, ~750 new tokens and a few hundred out per turn — the shape of 19k
-# recorded tumwater turns). RESULTS.md, "Engine shoot-out".
+# Default is erisinky + Inkling 2 Mini (Q4_K_M) because it measured
+# Flash-Next-equal turns/min at 1/3 the memory with much better TTFT
+# (RESULTS.md, "Inkling 2 Mini day 0"): 17.24 vs 16.6-17.7 turns/min, 30.4 vs
+# 93 GiB, TTFT p90 6.1 vs 20-21 s. The Flash-Next @ Splash setup stays as
+# ENGINE=splash (it out-performs on per-stream decode and quality).
+#
+# Why Splash was the original default: measured on this machine by replaying
+# real tumwater pi sessions (scripts/tumwater_replay.py: 4 sessions at once,
+# ~42k-token median request, ~750 new tokens and a few hundred out per turn —
+# the shape of 19k recorded tumwater turns). RESULTS.md, "Engine shoot-out".
 #
 #   engine (format)                       turns/min  agg out t/s  TTFT p90
 #   Splash 1.6.0 (MLX 4-bit + DFlash2)       15.0       63.8        10.0 s
@@ -24,9 +31,10 @@
 # 128k session, so the other three re-prefill 40-55k tokens every turn.
 #
 # Env (anything unset is derived):
-#   ENGINE   splash (default) | erisinky (Inkling 2 Mini on the Rust+Metal
-#            fork's OpenAI server, ~Flash-Next turn rate, ~30 GiB) | inkling
-#            (Inkling 2 on llama.cpp, much slower, ~39 GiB) | mlx-serve (kept)
+#   ENGINE   erisinky (default: Inkling 2 Mini on the Rust+Metal fork's
+#            OpenAI server, ~Flash-Next turn rate, ~30 GiB) | splash (Flash-Next
+#            125B, original default) | inkling (Inkling 2 on llama.cpp, much
+#            slower, ~39 GiB) | mlx-serve (kept)
 #   MODEL    the weights; per-engine default below
 #   CTX      context per session, tokens (default 131072)
 #   NP       concurrent sessions (default 4 — tumwater's fleet). Splash's lane
@@ -36,14 +44,14 @@
 #   CACHE_MB mlx-serve only: prefix-cache budget (default: NP sessions x 8 GB)
 #   MTP      mlx-serve only: 0 turns speculation off
 #
-#   ./serve.sh                       # Splash, 4 sessions, 128k, :8090
-#   ENGINE=mlx-serve ./serve.sh      # the previous engine, cache fixed for NP
+#   ./serve.sh                       # Inkling 2 Mini (ErisInky), 4 lanes, :8090
+#   ENGINE=splash ./serve.sh         # Flash-Next IQ3_S on Splash, :8090
+#   ENGINE=mlx-serve ./serve.sh      # the older 27B engine, cache fixed for NP
 #   ENGINE=inkling ./serve.sh        # Inkling 2 Mini (llama.cpp), 4 slots, :8090
-#   ENGINE=erisinky ./serve.sh       # Inkling 2 Mini (ErisInky fork), 4 lanes, :8090
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENGINE="${ENGINE:-splash}"
+ENGINE="${ENGINE:-erisinky}"
 CTX="${CTX:-131072}"
 # Four concurrent sessions: tumwater's fleet runs four role instances against
 # this server, and every engine measured here is at its best with one lane per
@@ -55,10 +63,11 @@ LOG_DIR="${LOG_DIR:-$ROOT/logs}"
 mkdir -p "$LOG_DIR"
 LOG="$LOG_DIR/$ENGINE.$PORT.log"
 
-# The ids clients send. pi and omp were configured against mlx-serve's id, so
-# Splash announces Flash-Next as the primary and still accepts the old 27B ids
-# the clients currently send, so a restart needs no client change.
-ALIAS="${ALIAS:-Qwen3.8-Flash-Next}"
+# The ids clients send. The default model is Inkling 2 Mini; every engine
+# announces it as primary and still accepts the old 27B ids the clients
+# currently send, so a restart needs no client change. ENGINE=splash inverts
+# the primary to Qwen3.8-Flash-Next for the Flash-Next setup.
+ALIAS="${ALIAS:-Inkling-2-Mini}"
 OLD_ID="Qwen3.8-27B"
 LEGACY_ID="Qwen3.8-27B-MLX-Serve-4bit"
 
@@ -78,6 +87,9 @@ splash)
   # tumwater needs for image/PDF turns. The previous 27B default was
   # mlx-community/Qwen3.8-27B-4bit; set MODEL=... to restore it.
   MODEL="${MODEL:-ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF:IQ3_S}"
+  # Splash serves Flash-Next, so its primary alias defaults to that (the
+  # top-of-file default is Inkling-2-Mini for the erisinky default).
+  [ "$ALIAS" = "Inkling-2-Mini" ] && ALIAS=Qwen3.8-Flash-Next
   if [ "$NP" -gt 4 ]; then
     echo "serve: note: Splash decodes 4 requests at once; NP=$NP queues the rest" >&2
   fi
@@ -109,8 +121,6 @@ inkling)
     exit 1
   fi
   MODEL="${MODEL:-$HOME/opt/inkling/Inkling-2-Mini-IQ4_NL.gguf}"
-  # top of file already defaulted ALIAS to the splash name; only override then
-  [ "$ALIAS" = "Qwen3.8-Flash-Next" ] && ALIAS=Inkling-2-Mini
   # -c is the TOTAL context across all NP slots; 81920/slot holds the replay's
   # deepest turns. KV q8_0 halves the 144 KiB/token (per-visit) cache. The top
   # of this file defaulted CTX to the splash 131072, so only override then.
@@ -136,12 +146,12 @@ erisinky)
     exit 1
   fi
   MODEL="${MODEL:-$HOME/opt/models/Inkling-2-Mini-Q4_K_M.gguf}"
-  [ "$ALIAS" = "Qwen3.8-Flash-Next" ] && ALIAS=Inkling-2-Mini
   # conversation KV cache: the binary's 8192 MiB default evicts 4 x ~55k-token
   # sessions (each ~3.4 GiB), dropping the replay's cache-hit rate to a
   # re-prefill cliff; 16384 holds all four (measured 0.96 hit, 17.24 turns/min).
   CACHE_MIB="${CACHE_MIB:-16384}"
   ARGS=(serve -m "$MODEL" --host "$HOST" --port "$PORT" --alias "$ALIAS"
+        --alias "$OLD_ID" --alias "$LEGACY_ID"
         --lanes "$NP" -c "$CTX" --default-effort high --cache-mib "$CACHE_MIB")
   echo "serve: erisinky model=$MODEL lanes=$NP ctx=$CTX alias=$ALIAS cache=${CACHE_MIB}MiB"
   echo "serve: http://$HOST:$PORT/v1  log: $LOG"
