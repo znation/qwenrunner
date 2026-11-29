@@ -28,8 +28,10 @@ heavy-desktop baseline), plus the experts of up to two looped layers
 (blk 6-7, 547 MiB each) when the
 desktop leaves room: the launch takes the first rung of `LOOP_LADDER`
 (layers:ubatch `2:64 2:32 1:64 0:64 0:32`) that fits under `CAP` with the
-600 MiB reserve. **With the Vega's DPM forced to `high`** (a root setting
-that resets at boot:
+600 MiB reserve. **With the Vega's DPM forced to `high`** (a root setting that resets at
+boot; make it persistent with the bundled unit —
+`sudo cp scripts/dpm-high.service /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now dpm-high.service` —
+or set it by hand:
 `echo high | sudo tee /sys/class/drm/card0/device/power_dpm_force_performance_level`)
 this measured **8.0 t/s generation and 31.7 prompt** at 2:64 and 8.0 / 28.5
 at 2:32, on a quiet machine; at the default `auto` the Vega idles at its

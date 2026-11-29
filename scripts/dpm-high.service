@@ -1,0 +1,12 @@
+[Unit]
+Description=Force Vega DPM to high (LLM decode +33%, RESULTS.md "Inkling 2 Mini")
+# The setting lives in sysfs and resets when the amdgpu device rebinds
+# (every boot). card0 may appear after this unit starts, hence the retry.
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for i in $(seq 1 30); do p=/sys/class/drm/card0/device/power_dpm_force_performance_level; if [ -e "$p" ]; then echo high > "$p" && exit 0; fi; sleep 2; done; echo "card0 DPM node never appeared" >&2; exit 1'
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

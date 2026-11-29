@@ -2377,7 +2377,8 @@ What follows for the lever list:
   wrong: locked clocks shrink the per-dispatch gap too, not just kernel
   execution. It is the cheapest big lever on the Vega-only path; the
   catch is that it is a root setting that resets at boot (README has
-  the command) and raises heat.
+  the command; persistence via the bundled `scripts/dpm-high.service`
+  systemd unit) and raises heat.
 * **Deeper fusion is the real CPU-GPU lever**: every fused op removes
   ~75 µs/token. The vkopt author's wave direction (more fused subgraphs)
   is exactly right; a Wave-4 patch or upstreaming the existing one is
