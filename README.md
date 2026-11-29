@@ -20,8 +20,12 @@ rest follows the eGPU: with the 1070 attached, `-ngl 99` puts the non-expert
 weights (1.26 GiB) on it (`-dev CUDA0`, uncapped, drives no display; the
 Vega stays desktop-only) — **unmeasured on the 1070**, verify on first
 attach. Without the eGPU those same dense weights go on the Vega
-(`-dev Vulkan0 -ngl 99 -cmoe --no-op-offload`), with **one 64k slot**, plus
-the experts of up to two looped layers (blk 6-7, 547 MiB each) when the
+(`-dev Vulkan0 -ngl 99 -cmoe --no-op-offload`), with **two 64k slots**
+(`CTX=131072 NP=2` — 64k per agent is a hard requirement for the tumwater
+teams; ~3410 MiB of the Vega, verified inside the 5500 cap at a light
+desktop; `CTX=65536 NP=1` at ~2741 MiB is the gaming-proof rung for the
+heavy-desktop baseline), plus the experts of up to two looped layers
+(blk 6-7, 547 MiB each) when the
 desktop leaves room: the launch takes the first rung of `LOOP_LADDER`
 (layers:ubatch `2:64 2:32 1:64 0:64 0:32`) that fits under `CAP` with the
 600 MiB reserve. **With the Vega's DPM forced to `high`** (a root setting
@@ -255,13 +259,14 @@ present. Both backends end up in one binary and `-dev` selects between them.
 
 ```
 ./serve.sh                       # Inkling 2 Mini IQ4_NL default (:8080)
-                                 #   one 64k slot (-np 1); a second agent queues
-                                 #   no eGPU:  dense weights on the Vega, 2741 MiB; CPU if VRAM is short
+                                 #   two 64k slots (CTX=131072 NP=2, -sps 0.95:
+                                 #   one warm slot per agent; ~3410 MiB of the Vega)
+                                 #   no eGPU:  dense weights on the Vega; CPU if VRAM is short
                                  #   eGPU on:  -ngl 99 -cmoe on the 1070 alone (unmeasured, verify)
-CTX=131072 NP=2 ./serve.sh       # two agents, 64k each (~3400 MiB of the Vega; unmeasured)
+CTX=65536 ./serve.sh             # gaming-proof rung: one 64k slot (~2741 MiB) — survives the
+                                 #   heavy-desktop baseline that breaches the two-slot default
 MOE_CACHE_MIB=1024 ./serve.sh    # eGPU only: hot-expert VRAM cache (measured 3x SLOWER on the Vega)
 NGL=0 ./serve.sh                 # (Inkling or Swift path) pure CPU, zero model VRAM — gaming-proof rung
-CTX=65536 ./serve.sh             # one 64k slot (KV ~0.9 GiB RAM; prefill ~110 min)
 MODEL=models/iq3s/Swift-Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00001-of-00002.gguf ./serve.sh  # Swift disk-spill (previous default)
 MODEL=models/Qwen3.8-27B-UD-Q4_K_M.gguf ./serve.sh   # the 27B split
 ```
@@ -320,7 +325,7 @@ at ~6 min of prefill per 5k fresh tokens.
 
 The local model's entry in both clients tracks the serving default: pi in
 `~/.pi/agent/models.json` and omp in `~/.omp/agent/models.yml` now name
-`Inkling-2-Mini` with `contextWindow: 63000` (the one 64k slot less some
+`Inkling-2-Mini` with `contextWindow: 63000` (a 64k slot less some
 headroom, text and image input). omp needs
 the explicit override because its auto-discovery of `http://127.0.0.1:8080`
 otherwise takes the server's raw per-slot context as both the window *and* the

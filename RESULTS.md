@@ -2283,14 +2283,16 @@ Findings:
   turns. Trade-off: a NEW conversation sharing the scaffold pays a cold
   prefill instead of a (broken, equally expensive) partial reuse — and
   no longer evicts anyone's warm slot.
-* **Shipped**: `-sps 0.95` (`SPS=` env) and the team default returns to
-  **NP=2** — with the threshold, two workers keep warm slots; with NP=1
-  every switch between two agents re-prefills (~255 s, growing with
-  depth). Cost: 32k slots instead of one 64k (`CTX=131072` buys the 64k
-  slots back at ~3400 MiB of the Vega, measured earlier). This supersedes
-  the "one 64k slot" default's rationale — its "the prompt cache makes
-  the queued agent's resume cheap" assumption is false for cross-agent
-  switches on this arch.
+* **Shipped**: `-sps 0.95` (`SPS=` env) and **two 64k slots**
+  (`CTX=131072 NP=2`) — 64k per agent is a hard requirement (README
+  "Inkling 2 Mini"), and with the threshold each of the two slots stays
+  warm for its own agent: verified live under guard (~3410 MiB Vega +
+  946 desktop ≈ 4356, inside the 5500 cap; append-only turn on a 64k
+  slot: 11 tokens / 0.9 s). Caveat: at the HEAVY desktop baseline
+  (~2188 MiB) the total breaches the cap and guard.py kills the server —
+  `CTX=65536 NP=1` (~2741 MiB) is the gaming-proof rung. Without the
+  threshold, even the np2 shape re-prefilled ~4.7k tokens on every turn
+  (measured).
 * Operational guidance for clients: keep conversations append-only
   (pi/omp already do); do not interleave unrelated prompts into one
   conversation; a fresh session's first turn pays the full scaffold

@@ -124,25 +124,29 @@ if [ "$INKLING" = 1 ]; then
     ALIAS="${ALIAS:-Inkling-2-Mini}"
     MMPROJ="${MMPROJ:-$ROOT/models/mmproj-Inkling-2-Mini-BF16.gguf}"
     MTP="${MTP:-0}"
-    # Team default (RESULTS.md "Inkling 2 Mini: prompt cache"): measured on
-    # this arch, ONLY exact-continuation prompt reuse works — any request
-    # that diverges before the end of a slot's cached sequence re-prefills
-    # the whole prompt (f_keep 0.79 logged, then all 4719 tokens processed;
-    # unchanged by --cache-reuse [disabled under mmproj], by dropping the
-    # mmproj, or by --swa-full). The slot selector compounds this: it chases
-    # LCP similarity (0.79 beats an empty slot), so a second agent's first
-    # request EVICTS the first agent's warm cache and every worker switch
-    # pays a full ~255 s re-prefill. -sps 0.95 refuses those broken partial
-    # matches: divergent requests fall through to an empty slot, each agent
-    # keeps a warm slot, and append-only turns (how pi/omp actually talk)
-    # measure 9-11 tokens / ~1 s of prefill instead of ~255 s. SPS=0
-    # restores the upstream default (0.1).
+    # REQUIREMENT: at least 64k context per agent (see README "Inkling 2
+    # Mini"). Shipped: TWO 64k slots (CTX=131072 NP=2) — measured ~3410 MiB
+    # of the Vega at -ub 64 (verified live under guard: 3410 + 946 desktop
+    # = ~4356 MiB, inside the 5500 cap; append-only turn on a 64k slot: 11
+    # tokens / 0.9 s). Caveat: at the HEAVY desktop baseline (2188 MiB
+    # drift) the total ~5598 MiB breaches the cap and guard.py kills the
+    # server — CTX=65536 NP=1 (~2741 MiB) is the gaming-proof rung, same
+    # structure as the Swift spill path's NGL rungs.
     #
-    # NP=2 with the threshold gives two workers warm slots each; with NP=1
-    # every switch between two agents re-prefills (~255 s and growing with
-    # depth). Cost: 32k slots instead of one 64k — CTX=131072 buys the 64k
-    # slots back (~3400 MiB of the Vega at -ub 64, measured).
-    CTX="${CTX:-65536}"
+    # Prompt cache (RESULTS.md "Inkling 2 Mini: prompt cache"): measured on
+    # this arch, ONLY exact-continuation reuse works — any request that
+    # diverges before the end of a slot's cached sequence re-prefills the
+    # whole prompt (f_keep 0.79 logged, then all 4719 tokens processed;
+    # unchanged by --cache-reuse [disabled under mmproj], by dropping the
+    # mmproj, or by --swa-full). Append-only turns (how pi/omp actually
+    # talk) measure 9-11 tokens / ~1 s of prefill instead of ~200-255 s.
+    # -sps 0.95 refuses those broken partial matches: with two slots, a
+    # divergent request (a second agent's first turn) falls through to the
+    # EMPTY slot instead of evicting the warm one, so each agent keeps a
+    # warm slot and worker switches are near-free. With the upstream
+    # default (0.1) the selector chases the 0.79 LCP match and re-prefills
+    # on every turn even at np2 (measured). SPS=0 restores it.
+    CTX="${CTX:-131072}"
     NP="${NP:-2}"
     SPS="${SPS:-0.95}"
 fi
