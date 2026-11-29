@@ -204,6 +204,34 @@ auto-attached from `<model>/mtp.safetensors` (`mlx-community/Inkling-2-Mini-oQ4e
   working set (`Insufficient Memory`, kIOGPUCommandBufferCallbackErrorOutOfMemory
   67×). 112 turns had not finished after ~58 min (llama.cpp: 16.5 min).
 
+#### ErisInky (fork m5max, cf66f3b) — Flash-Next-parity turns/min at 1/3 the memory
+
+A from-scratch Rust + Metal 4 engine that mmaps GGUF directly. The `znation/erisinky`
+m5max fork adds a real **OpenAI-compatible server** (`inkling serve`) whose
+lanes decode together in batched steps with a conversation-KV cache. Same
+4-session tumwater replay, model `lmstudio-community` Q4_K_M, 4 lanes,
+131072 ctx, 16 GiB conversation cache:
+
+| arm | turns/min | agg out t/s | stream t/s p50 | TTFT p50 / p90 | cached | peak GiB |
+|---|---:|---:|---:|---:|---:|---:|
+| **Flash-Next IQ3_S @ Splash** (current default) | 16.57 / 17.74 | 92.46 / 101.46 | 118.63 / 127.1 | 7-7.6 / 20-21 | 0.97 | 91.7 / 93 |
+| **Inkling 2 Mini @ ErisInky m5max** | **17.24** | 68.25 | 24.29 | **2.56 / 6.14** | 0.96 | **30.4** |
+| Inkling 2 Mini @ llama.cpp | 7.26 | 30.34 | 12.9 | 4.96 / 13.18 | 0.97 | 38.5 |
+
+* **ErisInky brings Inkling 2 Mini to Flash-Next's turn throughput** (17.24 vs
+  16.6-17.7 turns/min) with ~1/3 the memory (30.4 vs 93 GiB) and TTFT p90 6.1 s
+  instead of 20-21 s. agg out and per-stream decode are lower (68 / 24) because
+  Inkling answers in fewer tokens (13 vs 41-45 hit the 512 cap); turns/min is
+  the metric the fleet feels and it is equal.
+* Command: `inkling serve -m inkling-2-mini-Q4_K_M.gguf --lanes 4 -c 131072
+  --alias ink --cache-mib 16384` (build from `znation/erisinky`@m5max).
+* Underlying decode: 93.4 t/s single-stream at 5.6k (prefill 4,485), 70.8 at
+  32k, 35.8 at 138k; 132 t/s aggregate at 4-way fresh 5.6k prompts — ~2.5×
+  llama.cpp, and its 4-way aggregate (94-132) reaches Flash-Next levels.
+* vs my hand-rolled OpenAI shim over `Eriskii/erisinky` main: the fork's
+  native server (batched lanes in one engine) is strictly better; the shim's
+  per-process engines serialized sampling and hit ~3.7 turns/min.
+
 #### Non-Metal is not the fix
 
 Metal is not the bottleneck: the looped arch's 48 serial visits limit single-stream

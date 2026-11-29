@@ -24,8 +24,9 @@
 # 128k session, so the other three re-prefill 40-55k tokens every turn.
 #
 # Env (anything unset is derived):
-#   ENGINE   splash (default) | inkling (Inkling 2 Mini on llama.cpp, day-0
-#            GGUF, much slower but text-only and ~39 GiB) | mlx-serve (kept)
+#   ENGINE   splash (default) | erisinky (Inkling 2 Mini on the Rust+Metal
+#            fork's OpenAI server, ~Flash-Next turn rate, ~30 GiB) | inkling
+#            (Inkling 2 on llama.cpp, much slower, ~39 GiB) | mlx-serve (kept)
 #   MODEL    the weights; per-engine default below
 #   CTX      context per session, tokens (default 131072)
 #   NP       concurrent sessions (default 4 — tumwater's fleet). Splash's lane
@@ -38,6 +39,7 @@
 #   ./serve.sh                       # Splash, 4 sessions, 128k, :8090
 #   ENGINE=mlx-serve ./serve.sh      # the previous engine, cache fixed for NP
 #   ENGINE=inkling ./serve.sh        # Inkling 2 Mini (llama.cpp), 4 slots, :8090
+#   ENGINE=erisinky ./serve.sh       # Inkling 2 Mini (ErisInky fork), 4 lanes, :8090
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -116,6 +118,32 @@ inkling)
   ARGS=(-m "$MODEL" --host "$HOST" --port "$PORT" -c "$(( CTX * NP ))" -np "$NP"
         --alias "$ALIAS" -ngl 999 -fa on -ctk q8_0 -ctv q8_0 --no-webui --temp 0.6)
   echo "serve: inkling model=$MODEL ctx_total=$(( CTX * NP )) slots=$NP alias=$ALIAS"
+  echo "serve: http://$HOST:$PORT/v1  log: $LOG"
+  exec "$BIN" "${ARGS[@]}" "$@" > >(tee -a "$LOG") 2>&1
+  ;;
+
+erisinky)
+  # Inkling 2 Mini on ErisInky's OpenAI server (znation/erisinky@m5max: Rust +
+  # Metal 4, mmaps GGUF, lanes decode together in batched steps). Measured on
+  # the same tumwater replay (RESULTS.md, "Inkling 2 Mini day 0"): 17.24
+  # turns/min vs Flash-Next's 16.6-17.7 at 30.4 GiB (vs 93) and TTFT p90 6.1 s
+  # (vs 20-21), with Inkling's ~27B-class quality rather than Flash-Next's.
+  # Requires the m5max build of the fork; ~/opt/models/Inkling-2-Mini-Q4_K_M.
+  BIN="${ERISINKY_BIN:-$HOME/opt/erisinky-fork/target/release/inkling}"
+  [ -x "$BIN" ] || BIN="$(command -v inkling || true)"
+  if [ -z "$BIN" ] || [ ! -x "$BIN" ]; then
+    echo "serve: erisinky binary not found (build znation/erisinky @m5max into ~/opt/erisinky-fork)" >&2
+    exit 1
+  fi
+  MODEL="${MODEL:-$HOME/opt/models/Inkling-2-Mini-Q4_K_M.gguf}"
+  [ "$ALIAS" = "Qwen3.8-Flash-Next" ] && ALIAS=Inkling-2-Mini
+  # conversation KV cache: the binary's 8192 MiB default evicts 4 x ~55k-token
+  # sessions (each ~3.4 GiB), dropping the replay's cache-hit rate to a
+  # re-prefill cliff; 16384 holds all four (measured 0.96 hit, 17.24 turns/min).
+  CACHE_MIB="${CACHE_MIB:-16384}"
+  ARGS=(serve -m "$MODEL" --host "$HOST" --port "$PORT" --alias "$ALIAS"
+        --lanes "$NP" -c "$CTX" --default-effort high --cache-mib "$CACHE_MIB")
+  echo "serve: erisinky model=$MODEL lanes=$NP ctx=$CTX alias=$ALIAS cache=${CACHE_MIB}MiB"
   echo "serve: http://$HOST:$PORT/v1  log: $LOG"
   exec "$BIN" "${ARGS[@]}" "$@" > >(tee -a "$LOG") 2>&1
   ;;
