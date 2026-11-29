@@ -313,14 +313,20 @@ Measured at 5.6k with the same model:
 | latest B=1, skip gate-up | 9.32 t/s |
 | latest B=1, skip attention | 1.55 t/s |
 
-The B=1 streaming path runs functionally on M1 once the M5 assert is bypassed,
-but it is not competitive: **gate-up alone costs ~7.8 t/s**, against ~2.1 t/s
-for the same `k_moe_gu` in the old hybrid. Tiered-SWA off, WHT-2 sketches off,
-centroids on, and 8/32/128 top-k pages do not change the picture (1.5-1.6 t/s).
-Sparse attention is not the bottleneck; the tail of the B=1 MoE path is.
+The B=1 streaming path **does not produce correct tokens on M1**. After
+bypassing the M5 `hgemm` assert, `kv-run` prints
+`<|message_model|>!!!!!!!!` instead of the dense continuation (`The user has
+pasted...`). The 1.5 t/s is therefore not a valid throughput result, and the
+apparent gate-up cost is partly garbage/random expert traffic.
 
-This path targets 256K/compressed-KV serving on M5. It does not beat the dense
-M1 hybrid at 64k.
+The B=1 path is not merely optimized for M5: its QKV epilogues write half
+q/gate, `k_wo_mv_hcs` consumes half `agh`, `k_attn_sparse_wht_b` consumes half
+q/r, and `k_moe_down_hcs` reads FP16 CS. Those half/M5 accumulator layouts are
+the exact paths that are wrong on M1. Porting it requires replacing the B=1
+half-activation/CS chain with the fp32 path, not just deleting the assert.
+
+So the B=1 streaming path cannot beat the old fork as-is. The old dense
+hybrid remains the only correct M1 result: 12.26 t/s at 64k.
 
 
 
