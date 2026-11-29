@@ -39,7 +39,8 @@ Controlled 3 x 24-token runs at 64k, same host and prompt:
 |---|---:|
 | old prefill-per-token (`INK_STEP_DECODE=0`) | 11.56-11.89 (median 11.6) |
 | decode-step, controllers on `k_gemm_t` | 13.03-13.11 (median 13.05) |
-| **new default, controllers on G1 `k_mv`** | **15.96-16.40 (median 16.2)** |
+| controllers on G1 `k_mv` (pre-parallel baseline) | 15.96-16.40 (median 16.2) |
+| **integrated default (attention + MoE down + snapshot)** | **16.75-17.06 (median 16.9)** |
 
 That is **+39% over the old path**. At 5.6k the same path is **22.2 t/s**
 (old 15.0); at short context **26.4 t/s**. Greedy output is byte-identical
@@ -49,6 +50,26 @@ does not change the model: 3 loop passes, exact q1 attention.
 Skip-mask profile of the 16.2 t/s path at 64k (24 tokens): attention+combine
 ~19 ms, MoE ~18 ms, qkv ~5.5 ms, controllers ~3 ms, wo ~2.8 ms, lm_head ~2.4 ms,
 kvprep ~0.3 ms. Attention and MoE are the remaining 60% of the step.
+
+### Parallel optimization slices (2026-11-29)
+
+Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The
+integrated `main` is `eb263c0`; the other branches remain separate.
+
+| slice | branch | result | exact? |
+|---|---|---|---|
+| attention | `opt/t2` `3f08648` | SWA decode uses 8 splits instead of 32: attention+combine 18.9 → 16.4 ms | yes |
+| MoE | `opt/t1` `f972d3a` | `k_moe_down` 48.7 → 58.7 GB/s in isolation; end-to-end inside noise | yes |
+| pass 3 | `opt/t5` `fd9e8c4` | `INK_PASS3_LAYERS=12,13,14,15,16,17`: 18.85 t/s, quality loss (42/61 argmax, KL p50 0.21) | no, by design |
+| snapshot | `opt/t7` `7d3f235` | 2213 MiB snapshot; save 1.0 s, restore 0.51–0.64 s | yes |
+| batching | `opt/t3` `66d9155` | `inkling duo`: 25.23 t/s aggregate, 12.61+12.61 at 5.6k, 2×32k; 2×64k/48k OOM | yes |
+| dense | `opt/t6` `9c8afed` | vectorized Q4_K/Q6_K; no measured gain | yes |
+| DSpark | `opt/t4` `b29dad5` | loads mainline draft, verify exact, **0/18 acceptance**, 4.16 t/s | target exact, no win |
+
+Integrated default at 64k: **16.75–17.06 t/s** (A/B baseline 15.92–16.11),
+5.6k **23.6 t/s**, short **27.5 t/s**, all byte-identical to baseline.
+`--kv-save/--kv-load` restores a 64k session in **0.51 s**; `INK_PASS3_LAYERS`
+is the optional quality/speed knob.
 
 The earlier 8.38 vs 11.39 gap was the matvec default: `INK_MV_G1` is tested for
 presence, so `INK_MV_G1=0` actually enables the G1 path. M1 now enables G1 by

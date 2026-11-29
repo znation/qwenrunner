@@ -201,11 +201,47 @@ index 3b20698..d342d14 100644
  
  [profile.release]
  opt-level = 3
+diff --git a/README.md b/README.md
+index 18a54f6..b63f549 100644
+--- a/README.md
++++ b/README.md
+@@ -34,6 +34,13 @@ generation, bit-identical output), `--kv8` (half-size 8-bit K/V cache, not exact
+ `-m model.gguf` (default: LM Studio's Inkling-2-Mini Q4_K_M). Requires macOS with Metal 4
+ (M5 neural accelerators are used for prefill GEMMs and prefill attention).
+ 
++`--kv-save PATH` / `--kv-load PATH` persist the post-prefill session (K/V cache, conv state, token buffer and last
++logits) so a long prompt is prefilled once and reused: `run ... --kv-save p64.snap`, then `run ... --kv-load p64.snap`
++instead of prefilling. Restore rejects a snapshot from a different model, context length or cache width (and a prompt
++that does not match the saved tokens) rather than silently reusing it; it is exact, i.e. the greedy output is
++byte-identical. The K/V cache dominates the file (a 64K fp16 snapshot is ~2.2 GiB and restores in ~1.1 s on an M1 Pro).
++Not available with `--kv-disk` or `INK_SPEC`, whose extra state is not snapshotted.
++
+ ## The model (what had to be implemented)
+ 
+ Inkling 2 Mini is not a standard transformer. Per token: 24 physical layers, of which the middle 12 run **3 times**
+@@ -211,6 +218,8 @@ tools/ref_logits.cpp  llama.cpp reference-logit dumper (validation oracle)
+ `inkling prof -n POS` / `inkling prof_pf -f prompt.txt` attribute GPU time per kernel class (skip-mask method);
+ `inkling kmoepf -f prompt.txt` times the MoE GEMMs alone on the prompt's real routing, `inkling ksg` the tile kernel vs
+ threadgroup size and fill, `inkling kpeak` / `kmode` the tensor units' ceiling and precision modes, `inkling kvdump` dumps the K/V payload, `inkling kvscreen` measures how
+-concentrated full attention is over its keys, `INK_KVQ=kbits,vbits inkling check` simulates a coarser cache; `INK_TIER_MIN=n` / `INK_TIER_HOT=n` make `--kv-disk` start at a smaller context / with tiny rings for tests. `INK_CHUNK=N` caps the prefill batch (default 4096 tokens). If the tensor ops' accumulator layout is not the one the register epilogues expect, the engine
++concentrated full attention is over its keys, `INK_KVQ=kbits,vbits inkling check` simulates a coarser cache; `INK_TIER_MIN=n` / `INK_TIER_HOT=n` make `--kv-disk` start at a smaller context / with tiny rings for tests. `INK_CHUNK=N` caps the prefill batch (default 4096 tokens). `INK_PASS3_LAYERS` picks the loop layers that run the third pass
++(`all` by default, `none`, a comma list of physical layer ids 6..17 and/or a `0x` hex mask, e.g. `6,7,8` / `0x00ff00`); a
++skipped layer passes its input through, so the token stream is no longer the model's. If the tensor ops' accumulator layout is not the one the register epilogues expect, the engine
+ falls back to a slower tensor path (`INK_NO_HGEMM=1` forces it); `INK_NO_TENSOR=1` uses simdgroup matrices instead of the
+ neural accelerators.
 diff --git a/src/engine.rs b/src/engine.rs
-index c96fa17..41cd94d 100644
+index c96fa17..bc6e2a1 100644
 --- a/src/engine.rs
 +++ b/src/engine.rs
-@@ -68,6 +68,7 @@ const KV_CAP0: usize = 64;
+@@ -4,6 +4,7 @@ use crate::gguf::*;
+ use crate::metal::*;
+ use objc2_metal::{MTLBuffer, MTLCommandBuffer};
+ use std::cell::{Cell, RefCell};
++use std::io::{Read, Write};
+ use std::os::unix::fs::FileExt;
+ 
+ pub const E: usize = 2304;
+@@ -68,6 +69,7 @@ const KV_CAP0: usize = 64;
  pub const NTC: usize = 2;
  const MOE_CLS: [(&str, usize, usize); NTC] = [("k_moe_sg8", 128, 256), ("k_moe_sg4", 64, 128)];
  pub const MAX_SPLIT: usize = 256;
@@ -213,7 +249,7 @@ index c96fa17..41cd94d 100644
  
  /// kernel classes, for skip-mask profiling
  pub const CLS_NAMES: &[&str] = &["embed", "mix_attn", "qkv", "attn", "combine", "wo", "mix_ffn", "router", "moe_gu", "moe_down",
-@@ -80,10 +81,10 @@ const C_MIXF: u32 = 6; const C_ROUTER: u32 = 7; const C_GU: u32 = 8; const C_DOW
+@@ -80,10 +82,10 @@ const C_MIXF: u32 = 6; const C_ROUTER: u32 = 7; const C_GU: u32 = 8; const C_DOW
  const C_OMIX: u32 = 12; const C_LMHEAD: u32 = 13; const C_ARGMAX: u32 = 14;
  
  pub const KERNELS: &[&str] = &[
@@ -226,7 +262,7 @@ index c96fa17..41cd94d 100644
      "k_touch",
  ];
  
-@@ -125,13 +126,22 @@ struct DevCopyArgs { src: u32, dst: u32, n: u32, pad: u32 }
+@@ -125,13 +127,22 @@ struct DevCopyArgs { src: u32, dst: u32, n: u32, pad: u32 }
  /// the last one a summary of the evicted keys with score bias `lastbias`); keys from position `r0` on are untouched
  pub struct Prune { bag: Buf, rows: usize, r0: usize, lastbias: f32, use_sum: bool }
  #[repr(C)] #[derive(Clone, Copy, Default)]
@@ -251,7 +287,7 @@ index c96fa17..41cd94d 100644
      act_off: u32, wscale: f32, beta: f32, lbeta: f32,
      dn_lo: u32, dn_hi: u32, dn_expert_bytes: u32, dn_row_bytes: u32,
      dn_type: u32, out_off: u32, res_off: i32, cs_off: u32,
-@@ -179,7 +189,7 @@ struct MoeCombArgs { yd_off: u32, inv_off: u32, sel_off: u32, out_off: u32 }
+@@ -179,7 +190,7 @@ struct MoeCombArgs { yd_off: u32, inv_off: u32, sel_off: u32, out_off: u32 }
  #[repr(C)] #[derive(Clone, Copy, Default)]
  struct ConvBArgs { y_off: u32, ldy: u32, res_off: u32, out_off: u32, cs_off: u32, convw_off: u32, has_res: u32, pad: u32 }
  #[repr(C)] #[derive(Clone, Copy, Default)]
@@ -260,7 +296,7 @@ index c96fa17..41cd94d 100644
  #[repr(C)] #[derive(Clone, Copy, Default)]
  struct KvPrepArgs {
      t: u32, p0: u32, ring: u32, cap: u32, k_base: u32, v_base: u32, cs_off: u32, q_off: u32,
-@@ -300,7 +310,7 @@ impl Pb {
+@@ -300,7 +311,7 @@ impl Pb {
  pub struct Arena {
      pub q: u32, pub gate: u32, pub k: u32, pub v: u32, pub rel: u32, pub sink: u32, pub kdyn: u32, pub vdyn: u32,
      pub attn_g: u32, pub inp: [u32; 3], pub msg: [u32; 4], pub cin: [u32; 3], pub ctrlg: [u32; 4], pub ssp: [u32; 4],
@@ -269,7 +305,7 @@ index c96fa17..41cd94d 100644
  }
  const N_VEC: usize = 16;
  /// hidden-state vectors of the batch arena: at most 4 block states + the current one + 3 pinned + the one being written
-@@ -322,9 +332,12 @@ impl Arena {
+@@ -322,9 +333,12 @@ impl Arena {
          let fin = take(E); let finc = take(E); let fout = take(E);
          let rlog = take(NEXP); let sel = take(2 * TOPK); let sel_log = take(64 * 16); let act = take(TOPK * FF);
          let part = take(NH * max_split * (HD + 2));
@@ -283,7 +319,7 @@ index c96fa17..41cd94d 100644
      }
      pub fn vec(i: usize) -> u32 { (i * E) as u32 }
  }
-@@ -345,12 +358,12 @@ impl VecAlloc {
+@@ -345,12 +359,12 @@ impl VecAlloc {
  pub struct Engine {
      pub g: Gguf,
      pub gpu: Gpu,
@@ -298,7 +334,12 @@ index c96fa17..41cd94d 100644
      /// per slot: (is sliding-window, index among the slots of its kind)
      slot_kind: Vec<(bool, usize)>,
      tier: Option<Tier>,
-@@ -371,6 +384,8 @@ pub struct Engine {
+@@ -368,19 +382,58 @@ pub struct Engine {
+     pub stop: std::cell::Cell<usize>, done: std::cell::Cell<usize>, pub last_out: std::cell::Cell<usize>, pub last_mid: std::cell::Cell<usize>,
+     pub max_ctx: usize,
+     pub n_vocab: usize,
++    /// which loop layers run the third pass (`INK_PASS3_LAYERS`); passes 1 and 2 always run every loop layer
++    pub pass3: u32,
      eps: f32, log_alpha: f32, log_floor: f32, situ_beta: f32, situ_lbeta: f32, wscale: f32, pub softcap: f32,
  }
  
@@ -307,7 +348,41 @@ index c96fa17..41cd94d 100644
  fn slot_of(pass: usize, ip: usize) -> usize {
      if pass == 0 || !(LOOP_START..LOOP_END).contains(&ip) { ip } else { N_PHYS + (pass - 1) * (LOOP_END - LOOP_START) + (ip - LOOP_START) }
  }
-@@ -381,6 +396,10 @@ impl Engine {
+ 
++/// Does loop layer `ip` run in `pass`? Passes 1 and 2 always do; the third only when `INK_PASS3_LAYERS` selects it.
++fn runs_pass(pass: usize, ip: usize, pass3: u32) -> bool { pass < 2 || pass3 & (1 << ip) != 0 }
++
++fn pass3_mask_all() -> u32 { ((1u32 << LOOP_END) - 1) & !((1u32 << LOOP_START) - 1) }
++
++/// Loop layers that run the third pass, from `INK_PASS3_LAYERS`: `all` (default), `none`, or a comma-separated list of
++/// physical layer ids (6..17) and/or `0x`-prefixed hex masks OR'd together, e.g. `6,7,8` or `0x00ffff` or `6,0x3c00`.
++/// A layer that does not run the third pass passes its input through unchanged (a block-start layer still records the
++/// block input, so the depth-mix indices of the later layers are the same). Passes 1 and 2 always run every layer.
++fn pass3_mask() -> u32 {
++    let all = pass3_mask_all();
++    let v = match std::env::var("INK_PASS3_LAYERS") { Ok(v) => v.trim().to_string(), Err(_) => return all };
++    if v.is_empty() || v.eq_ignore_ascii_case("none") { return 0; }
++    if v.eq_ignore_ascii_case("all") { return all; }
++    let mut m = 0u32;
++    for part in v.split(',') {
++        let p = part.trim();
++        if p.is_empty() { continue; }
++        let bad = || -> ! { panic!("INK_PASS3_LAYERS: `{p}` is not a loop layer ({LOOP_START}..{LOOP_END}) or a 0x bitmask") };
++        if let Some(h) = p.strip_prefix("0x").or_else(|| p.strip_prefix("0X")) {
++            m |= u32::from_str_radix(h, 16).unwrap_or_else(|_| bad());
++        } else {
++            let ip: usize = p.parse().unwrap_or_else(|_| bad());
++            if !(LOOP_START..LOOP_END).contains(&ip) { bad(); }
++            m |= 1 << ip;
++        }
++    }
++    assert!(m & !all == 0, "INK_PASS3_LAYERS selects a layer outside the loop ({LOOP_START}..{LOOP_END})");
++    m
++}
++
+ impl Engine {
+     pub fn load(path: &str, max_ctx: usize) -> Engine { Engine::load_with(path, max_ctx, KV8.load(std::sync::atomic::Ordering::Relaxed)) }
+     /// `kv8`: keep the K/V cache as 8-bit integers with a per-vector scale (half the memory, not exact) instead of fp16
      pub fn load_with(path: &str, max_ctx: usize, kv8: bool) -> Engine {
          let t0 = std::time::Instant::now();
          let g = Gguf::open(path).expect("open gguf");
@@ -318,7 +393,7 @@ index c96fa17..41cd94d 100644
          let arch = match &g.kv["general.architecture"] { Value::S(s) => s.clone(), _ => String::new() };
          assert_eq!(arch, "inkling2_loop", "unsupported architecture {arch}");
          let a = |k: &str| format!("inkling2_loop.{k}");
-@@ -431,9 +450,9 @@ impl Engine {
+@@ -431,9 +484,9 @@ impl Engine {
                  dn: qw(&g, &n("ffn_down_exps.weight")),
              };
              assert!(layer.swa == (layer.attn_norm >= 0));
@@ -331,7 +406,7 @@ index c96fa17..41cd94d 100644
              assert!(layer.wv.ty == T_Q4_K || layer.wv.ty == T_Q6_K);
              layers.push(layer);
          }
-@@ -456,13 +475,50 @@ impl Engine {
+@@ -456,13 +509,50 @@ impl Engine {
          let output = qw(&g, "output.weight");
          assert_eq!(tok_embd.ty, T_Q4_K);
          assert_eq!(output.ty, T_Q6_K);
@@ -384,7 +459,7 @@ index c96fa17..41cd94d 100644
          pb.data.extend(std::iter::repeat(0u8).take(128 * NREL * 4));   // k_attn_h reads up to 95 rows past a relative-bias table
          let pbuf = gpu.buffer_with(&pb.data);
  
-@@ -486,6 +542,7 @@ impl Engine {
+@@ -486,6 +576,7 @@ impl Engine {
          let kv_swa = gpu.buffer(n_swa * 2 * NKV * cap0 * HD * kvb);
          let kv_full = gpu.buffer(n_full * 2 * NKV * cap0 * HD * kvb);
          let cs = gpu.buffer(N_SLOT * NCH * 3 * 4);
@@ -392,7 +467,7 @@ index c96fa17..41cd94d 100644
          let toks = gpu.buffer((max_ctx + 8) * 4);
          let ctr = gpu.buffer(4096 * 4);
          eprintln!("[inkling] loaded {} ({:.1} GiB mapped, {:.1} MiB params) in {:.2?}",
-@@ -511,8 +568,8 @@ impl Engine {
+@@ -511,15 +602,15 @@ impl Engine {
              situ_lbeta: g.f(&a("activation.situ_linear_beta")) as f32,
              wscale: g.f(&a("expert_weights_scale")) as f32,
              softcap: g.f(&a("final_logit_softcapping")) as f32,
@@ -403,12 +478,24 @@ index c96fa17..41cd94d 100644
              ar, kv8, kvb, ba: Default::default(), chunk, tensor: std::env::var("INK_NO_TENSOR").is_err(),
              hgemm: std::env::var("INK_NO_HGEMM").is_err() && std::env::var("INK_NO_TENSOR").is_err(),
              sep_comb: std::env::var("INK_FUSE_COMB").is_err(), sep_topk: std::env::var("INK_SEP_TOPK").is_ok(),
-@@ -529,7 +586,18 @@ impl Engine {
+             tail: std::cell::Cell::new(std::env::var("INK_NO_TAIL").is_err()),
+             skip: Default::default(), stop: std::cell::Cell::new(usize::MAX), done: std::cell::Cell::new(0),
+             last_out: Default::default(), last_mid: Default::default(),
+-            max_ctx, n_vocab,
++            max_ctx, n_vocab, pass3: pass3_mask(),
+         };
+         let mut eng = eng;
+         eng.ensure_batch(64);
+@@ -529,7 +620,22 @@ impl Engine {
              eprintln!("[inkling] unexpected tensor accumulator layout on this GPU/OS: using the slower prefill path");
              eng.hgemm = false;
          }
 -        if std::env::var("INK_NO_WARM").is_err() { eng.warm(); }
 +        if !eng.hgemm { eng.sep_topk = true; }
++        if eng.pass3 != pass3_mask_all() {
++            let on: Vec<String> = (LOOP_START..LOOP_END).filter(|&ip| eng.pass3 & (1 << ip) != 0).map(|ip| ip.to_string()).collect();
++            eprintln!("[inkling] third loop pass on layers [{}] of {LOOP_START}..{LOOP_END} (INK_PASS3_LAYERS)", on.join(","));
++        }
 +        if std::env::var("INK_FORCE_HGEMM").is_ok() { eng.hgemm = true; eprintln!("[inkling] hgemm forced on"); }
 +        if std::env::var("INK_NO_WARM").is_err() {
 +            if eng.wsplit < eng.g.map_len {
@@ -423,7 +510,16 @@ index c96fa17..41cd94d 100644
          eng
      }
  
-@@ -654,7 +722,7 @@ impl Engine {
+@@ -620,6 +726,8 @@ impl Engine {
+ 
+     // ======================================================================== disk tier of the K/V cache (--kv-disk)
+     pub fn tier_on(&self) -> bool { self.tier.as_ref().is_some_and(|t| t.on.get()) }
++    /// `--kv-disk` is in effect (even if this context is still small enough to stay in memory)
++    pub fn tier_configured(&self) -> bool { self.tier.is_some() }
+     fn kind_bufs(&self, kind: usize) -> (&RefCell<Buf>, &Cell<usize>, usize) {
+         let n_swa = self.slot_kind.iter().filter(|k| k.0).count();
+         if kind == 0 { (&self.kv_swa, &self.swa_cap, n_swa) } else { (&self.kv_full, &self.full_cap, N_SLOT - n_swa) }
+@@ -654,10 +762,14 @@ impl Engine {
          let n_swa = self.slot_kind.iter().filter(|k| k.0).count();
          ((if kind == 0 { i * EXT + p % EXT } else { n_swa * EXT + i * self.max_ctx + p }) * REC) as u64
      }
@@ -432,7 +528,23 @@ index c96fa17..41cd94d 100644
      /// keys per split of a decode attention over `nk` keys (the same division with and without the disk tier, so both sum
      /// the same keys in the same order)
      fn split_kps(nk: usize) -> usize { KPS_CHUNK * nk.div_ceil(KPS_CHUNK * Self::split_target()).max(nk.div_ceil(KPS_CHUNK * MAX_SPLIT)) }
-@@ -1145,6 +1213,12 @@ impl Engine {
++    /// keys per split for a sliding-window layer in the single-token path. The window is only 1024 keys, so a few large
++    /// splits (8 for a full window) beat the generic ~32-key splits: fewer threadgroups redo the query/rel-bias prologue
++    /// and the split combine reads 4x fewer partials. Measured at 64k: 16.0 -> 17.3 tok/s, identical greedy output.
++    fn swa_kps(nk: usize) -> usize { KPS_CHUNK * nk.div_ceil(KPS_CHUNK * 8) }
+     /// file pieces (offset, positions) that hold positions [a, b) of a slot, in position order (a sliding-window slot's
+     /// file is a ring of one window)
+     fn tier_pieces(&self, kind: usize, i: usize, a: usize, b: usize) -> Vec<(u64, usize)> {
+@@ -864,7 +976,7 @@ impl Engine {
+         let (mut plan, mut execs) = (Vec::new(), Vec::new());
+         let (mut round, mut room) = (0usize, half_recs);
+         let mut order: Vec<usize> = (0..LOOP_START).collect();
+-        for pass in 0..N_PASS { for ip in LOOP_START..LOOP_END { order.push(slot_of(pass, ip)); } }
++        for pass in 0..N_PASS { for ip in LOOP_START..LOOP_END { if runs_pass(pass, ip, self.pass3) { order.push(slot_of(pass, ip)); } } }
+         order.extend(LOOP_END..N_PHYS);
+         for (exec, &slot) in order.iter().enumerate() {
+             let (swa, i) = self.slot_kind[slot];
+@@ -1145,6 +1257,12 @@ impl Engine {
      pub fn reset(&self) {
          self.tier_reset();
          unsafe { std::ptr::write_bytes(self.cs.contents().as_ptr() as *mut u8, 0, self.cs.length()); }
@@ -445,7 +557,7 @@ index c96fa17..41cd94d 100644
      }
  
      pub fn set_tokens(&self, start: usize, toks: &[u32]) {
-@@ -1212,7 +1286,337 @@ impl Engine {
+@@ -1212,11 +1330,417 @@ impl Engine {
          }
          true
      }
@@ -783,7 +895,87 @@ index c96fa17..41cd94d 100644
      pub fn logits(&self) -> &[f32] {
          unsafe { std::slice::from_raw_parts((self.act.borrow().contents().as_ptr() as *const f32).add(self.ar.logits as usize), self.n_vocab) }
      }
-@@ -1316,6 +1720,28 @@ impl Engine {
+ 
++    // ======================================================================== session snapshot: raw K/V + conv state save/restore
++    /// identity of the loaded model and the cache layout: a snapshot is only valid for the same value
++    pub fn model_id(&self) -> u64 {
++        let mut h = 0xcbf29ce484222325u64;
++        let mut mix = |x: u64| { h ^= x; h = h.wrapping_mul(0x100000001b3); };
++        mix(self.g.file_len as u64);
++        mix(self.n_vocab as u64);
++        mix(self.softcap.to_bits() as u64);
++        for v in [E, N_PHYS, NEXP, TOPK, EXT, N_SLOT, NCH, NH, NKV, HD] { mix(v as u64); }
++        for k in ["general.architecture", "general.name", "general.basename", "general.size_label"] {
++            match self.g.kv.get(k) {
++                Some(Value::S(s)) => { for b in s.as_bytes() { mix(*b as u64); } }
++                Some(Value::U(v)) => mix(*v),
++                Some(Value::I(v)) => mix(*v as u64),
++                _ => mix(0x9e3779b97f4a7c15),
++            }
++        }
++        match self.g.kv.get("general.file_type") { Some(Value::U(v)) => mix(*v), Some(Value::I(v)) => mix(*v as u64), _ => mix(0) }
++        h
++    }
++    /// (sliding-window capacity, full-attention capacity) of the K/V cache, in positions
++    pub fn kv_caps(&self) -> (usize, usize) { (self.swa_cap.get(), self.full_cap.get()) }
++    fn kv_counts(&self) -> (usize, usize) {
++        let n_swa = self.slot_kind.iter().filter(|k| k.0).count();
++        (n_swa, N_SLOT - n_swa)
++    }
++    /// bytes of the two K/V buffers for these capacities (exactly the layouts `reserve` builds)
++    pub fn kv_bytes_for(&self, swa_cap: usize, full_cap: usize) -> (usize, usize) {
++        let (n_swa, n_full) = self.kv_counts();
++        (n_swa * 2 * NKV * swa_cap * HD * self.kvb, n_full * 2 * NKV * full_cap * HD * self.kvb)
++    }
++    pub fn cs_bytes(&self) -> usize { self.cs.length() }
++    unsafe fn raw<'b>(b: &'b Buf) -> &'b [u8] { std::slice::from_raw_parts(b.contents().as_ptr() as *const u8, b.length()) }
++    unsafe fn raw_mut<'b>(b: &'b Buf) -> &'b mut [u8] { std::slice::from_raw_parts_mut(b.contents().as_ptr() as *mut u8, b.length()) }
++
++    /// Write the K/V cache exactly as it is held (the whole buffers, so a restore can reproduce the row layout bit for bit).
++    pub fn save_kv(&self, w: &mut impl Write) -> std::io::Result<()> {
++        assert!(!self.tier_configured(), "the --kv-disk tier cannot be snapshotted");
++        w.write_all(unsafe { Self::raw(&self.kv_swa.borrow()) })?;
++        w.write_all(unsafe { Self::raw(&self.kv_full.borrow()) })
++    }
++    /// Replace the K/V cache with a snapshot: allocate buffers of exactly the saved capacities and fill them raw.
++    /// Nothing may be in flight on the GPU. The caller validates the capacities and the model before calling this.
++    pub fn load_kv(&self, r: &mut impl Read, swa_cap: usize, full_cap: usize) -> std::io::Result<()> {
++        assert!(!self.tier_configured(), "the --kv-disk tier cannot be restored");
++        let (n_swa, n_full) = self.kv_counts();
++        let swa = self.gpu.buffer(n_swa * 2 * NKV * swa_cap * HD * self.kvb);
++        r.read_exact(unsafe { Self::raw_mut(&swa) })?;
++        let full = self.gpu.buffer(n_full * 2 * NKV * full_cap * HD * self.kvb);
++        r.read_exact(unsafe { Self::raw_mut(&full) })?;
++        *self.kv_swa.borrow_mut() = swa;
++        *self.kv_full.borrow_mut() = full;
++        self.swa_cap.set(swa_cap);
++        self.full_cap.set(full_cap);
++        Ok(())
++    }
++    /// the per-slot conv state (the recurrent state the decode path carries between tokens)
++    pub fn save_cs(&self, w: &mut impl Write) -> std::io::Result<()> { w.write_all(unsafe { Self::raw(&self.cs) }) }
++    pub fn load_cs(&self, r: &mut impl Read) -> std::io::Result<()> { r.read_exact(unsafe { Self::raw_mut(&self.cs) }) }
++    /// the token buffer prefix: positions 0..n (the prompt plus the argmax token that starts generation)
++    pub fn save_tokens(&self, n: usize, w: &mut impl Write) -> std::io::Result<()> {
++        let p = self.toks.contents().as_ptr() as *const u8;
++        w.write_all(unsafe { std::slice::from_raw_parts(p, n * 4) })
++    }
++    /// the logits of the last prefilled position (needed for a sampling restore; greedy decoding recomputes them)
++    pub fn save_logits(&self, w: &mut impl Write) -> std::io::Result<()> {
++        let b = self.act.borrow();
++        let p = unsafe { (b.contents().as_ptr() as *const u8).add(self.ar.logits as usize * 4) };
++        w.write_all(unsafe { std::slice::from_raw_parts(p, self.n_vocab * 4) })
++    }
++    pub fn load_logits(&self, r: &mut impl Read) -> std::io::Result<()> {
++        let b = self.act.borrow();
++        let p = unsafe { (b.contents().as_ptr() as *mut u8).add(self.ar.logits as usize * 4) };
++        r.read_exact(unsafe { std::slice::from_raw_parts_mut(p, self.n_vocab * 4) })
++    }
++
+     /// micro-benchmark a Q4_K matvec variant over the gate_up expert weights of every layer (no cache reuse)
+     pub fn kbench(&self, name: &str, nr: usize, nsg: usize) -> f64 {
+         #[repr(C)] #[derive(Clone, Copy)]
+@@ -1316,6 +1840,28 @@ impl Engine {
          eprintln!("[inkling] warmed {:.1} GiB of weights in {:.0?}", self.g.file_len as f64 / (1u64 << 30) as f64, t0.elapsed());
      }
  
@@ -812,7 +1004,62 @@ index c96fa17..41cd94d 100644
      /// raw GPU read bandwidth over the mapped weights
      pub fn bw_weights(&self) {
          #[repr(C)] #[derive(Clone, Copy)]
-@@ -1353,7 +1779,7 @@ impl Engine {
+@@ -1335,6 +1881,54 @@ impl Engine {
+         }
+     }
+ 
++    /// Microbenchmark of the single-token decode attention alone: every slot of one kind (0 full-attention,
++    /// 1 sliding-window, 2 both) over a synthetic K/V cache. Returns (ms per token, K/V bytes read per token).
++    pub fn kattn_bench(&self, kernel: &str, mode: u32, nkeys: usize, reps: usize) -> (f64, usize) {
++        self.reserve(nkeys + 2, false);
++        self.reset();
++        let ar = self.ar;
++        unsafe {
++            let a = self.act.borrow().contents().as_ptr() as *mut f32;
++            let h = self.act.borrow().contents().as_ptr() as *mut u16;
++            for i in 0..NH * HD { *a.add(ar.q as usize + i) = 0.05 * ((i % 17) as f32 - 8.0); *h.add(ar.q1q as usize + i) = 0x2800; }
++            for i in 0..NH * NREL { *a.add(ar.rel as usize + i) = 0.02 * ((i % 5) as f32 - 2.0); *h.add(ar.q1r as usize + i) = 0x2400; }
++            for i in 0..NH { *a.add(ar.sink as usize + i) = 0.0; *a.add(ar.gate as usize + i) = 1.0; }
++        }
++        let slots: Vec<usize> = (0..N_SLOT).filter(|&s| mode == 2 || self.slot_kind[s].0 == (mode == 1)).collect();
++        let run = |reps: usize| -> f64 {
++            let cb = self.gpu.cmd();
++            let e = Enc::new(&cb);
++            self.bind(&e);
++            for _ in 0..reps {
++                for &slot in &slots {
++                    let sk = self.slot_kind[slot];
++                    let cap = if sk.0 { self.swa_cap.get() } else { self.full_cap.get() } as u32;
++                    let (kb, vb, _) = self.kv_slot(slot);
++                    let phys = if slot < N_PHYS { slot } else { LOOP_START + (slot - N_PHYS) % (LOOP_END - LOOP_START) };
++                    let l = &self.layers[phys];
++                    let (pos, first, nk) = if sk.0 { (65535usize, 64512usize, 1024usize) } else { (nkeys - 1, 0, nkeys) };
++                    let kps = if sk.0 { Self::swa_kps(nk) } else { Self::split_kps(nk) };
++                    let nsplit = nk.div_ceil(kps);
++                    self.bind_kv(&e, sk.0);
++                    let qa = QAttnArgs {
++                        pos: pos as u32, nkeys: nk as u32, first_pos: first as u32, ring: sk.0 as u32, cap,
++                        k_base: kb, v_base: vb, qp_off: ar.q1q, rp_off: ar.q1r, sink_off: ar.sink, part_off: ar.part,
++                        relbias_w: l.rel_bias, kps: kps as u32, nsplit: nsplit as u32, sp0: 0, kpos0: 0, ..Default::default()
++                    };
++                    self.go(&e, C_ATTN, kernel, &qa, (nsplit, NKV, 1), 128);
++                    let ca = CombineArgs { part_off: ar.part, nsplit: nsplit as u32, gate_off: ar.gate, out_off: ar.attn_g, sink_off: ar.sink };
++                    self.go(&e, C_COMB, "k_attn_combine", &ca, (NH, 1, 1), 128);
++                }
++            }
++            e.end(); cb.commit(); cb.waitUntilCompleted();
++            (cb.GPUEndTime() - cb.GPUStartTime()) * 1e3 / reps as f64
++        };
++        run(1);
++        let ms = run(reps);
++        let bytes: usize = slots.iter().map(|&s| (if self.slot_kind[s].0 { 1024 } else { nkeys }) * NKV * HD * 2 * 2).sum();
++        (ms, bytes)
++    }
++
+     /// benchmark the production MoE kernels over every layer with random expert picks (GB/s of expert weights)
+     pub fn kbench_moe(&self, which: &str, grid: (usize, usize), tgs: usize) -> f64 {
+         let ar = self.ar;
+@@ -1353,7 +1947,7 @@ impl Engine {
                          *a.add(sel as usize + TOPK + k) = 0.125; } }
                      let ld = &self.layers[l];
                      let ma = MoeArgs { sel_off: sel, x_off: Arena::vec(1), act_off: ar.act, out_off: Arena::vec(2), res_off: Arena::vec(3) as i32,
@@ -821,7 +1068,7 @@ index c96fa17..41cd94d 100644
                          dn_lo: ld.dn.off as u32, dn_hi: (ld.dn.off >> 32) as u32, dn_expert_bytes: ld.dn.expert_bytes as u32, dn_row_bytes: ld.dn.row_bytes,
                          dn_type: ld.dn.ty, beta: 4.0, lbeta: 25.0, cs_off: 0, convw_off: ld.ffn_post_conv, ..Default::default() };
                      e.pso(&self.gpu.pso(which));
-@@ -1541,12 +1967,12 @@ impl Engine {
+@@ -1541,12 +2135,12 @@ impl Engine {
      }
  
      fn bind(&self, e: &Enc) {
@@ -837,7 +1084,7 @@ index c96fa17..41cd94d 100644
          Seg { w_lo: w.off as u32, w_hi: (w.off >> 32) as u32, row_bytes: w.row_bytes, wtype: w.ty, nrows: w.rows, k: w.k,
                in_off, in2_off: -1, norm_off: -1, ss_off: -1, ss_n: 0, out_off, ..Default::default() }
      }
-@@ -1575,7 +2001,7 @@ impl Engine {
+@@ -1575,7 +2169,7 @@ impl Engine {
      fn mix(&self, e: &Enc, cls: u32, jobs: &[MixJob]) { self.mix_t(e, cls, jobs, 1); }
      fn mix_t(&self, e: &Enc, cls: u32, jobs: &[MixJob], t: usize) {
          if self.skip.get() & (1 << cls) != 0 { return; }
@@ -846,7 +1093,7 @@ index c96fa17..41cd94d 100644
              // independent jobs run concurrently (no barrier between them)
              for j in jobs {
                  let j = MixJob { ntok: t as u32, ..*j };
-@@ -1611,14 +2037,25 @@ impl Engine {
+@@ -1611,14 +2205,25 @@ impl Engine {
      /// with the RMSNorm fused into the last threadgroup of each controller
      fn ctrl_dec(&self, e: &Enc, jobs: &[CtrlJob]) {
          let ar = self.ar;
@@ -877,7 +1124,7 @@ index c96fa17..41cd94d 100644
      }
  
      /// Encode one full decode step for token at `pos` (input token read from toks[pos]).
-@@ -1633,21 +2070,40 @@ impl Engine {
+@@ -1633,25 +2238,48 @@ impl Engine {
      fn encode_step_cx(&self, cx: &mut Cx, pos: usize, logits: bool, argmax: bool) {
          let e = &cx.e;
          self.bind(e);
@@ -920,7 +1167,15 @@ index c96fa17..41cd94d 100644
              if pass > 0 { cur = prelude; blocks = prelude_blocks.clone(); }
              let msg = if pass > 0 { Some(bank) } else { None };
              let pinned: Vec<usize> = { let mut p = vec![prelude]; if pass > 0 { p.push(bank.0); p.push(bank.1); } p };
-@@ -1708,7 +2164,10 @@ impl Engine {
+             for ip in LOOP_START..LOOP_END {
++                if !runs_pass(pass, ip, self.pass3) {
++                    if ip % BLOCK == 0 { blocks.push(cur); }
++                    continue;
++                }
+                 cur = self.layer(cx, pos, slot_of(pass, ip), ip, cur, &mut blocks, msg, &mut va, &pinned);
+             }
+             bank = (*blocks.get(prelude_blocks.len() + 1).unwrap_or(&0), cur);
+@@ -1708,7 +2336,10 @@ impl Engine {
              xin = ar.cin;
          } else {
              let nn: Vec<i32> = if l.swa { vec![l.attn_norm] } else { norms.to_vec() };
@@ -932,7 +1187,7 @@ index c96fa17..41cd94d 100644
              xin = if l.swa { [ar.inp[0]; 3] } else { [ar.inp[0], ar.inp[1], ar.inp[2]] };
          }
          // ---- fused projections (one dispatch)
-@@ -1726,8 +2185,41 @@ impl Engine {
+@@ -1726,8 +2357,41 @@ impl Engine {
              kconv_w: l.k_conv, vconv_w: l.v_conv, qclip_w: l.q_clip, relclip_w: l.rel_clip, relbias_w: l.rel_bias, tau,
              ctr: 0, gate_off: ar.gate, out_off: ar.attn_g, gstr: kcap * HD as u32, istr: HD as u32, ..Default::default()
          };
@@ -958,7 +1213,7 @@ index c96fa17..41cd94d 100644
 +            self.go(e, C_KVPREP, "k_state_upd", &su, (NKV * HD / 256, 1, 1), 256);
 +            let su = StateArgs { x_off: ar.v, ldx: (NKV * HD) as u32, cs_off: cs_slot + (NKV * HD * 3) as u32, nch: (NKV * HD) as u32, t: 1, hist_off: 0, hist_stride: 0, pad: 0 };
 +            self.go(e, C_KVPREP, "k_state_upd", &su, (NKV * HD / 256, 1, 1), 256);
-+            let kps = Self::split_kps(nkeys);
++            let kps = if l.swa { Self::swa_kps(nkeys) } else { Self::split_kps(nkeys) };
 +            nsplit = nkeys.div_ceil(kps);
 +            let qa = QAttnArgs {
 +                pos: pos as u32, nkeys: nkeys as u32, first_pos: (pos + 1 - nkeys) as u32, ring: l.swa as u32,
@@ -976,7 +1231,7 @@ index c96fa17..41cd94d 100644
              // disk tier: the keys older than the hot ring come from the file (staged in chunks, each its own dispatch writing
              // its share of the split partials); the hot ring is one more dispatch and also stores this token's K/V
              let t = self.tier.as_ref().unwrap();
-@@ -1778,8 +2270,8 @@ impl Engine {
+@@ -1778,8 +2442,8 @@ impl Engine {
              self.go(e, C_ATTN, "k_attn", &aa, (nsplit, NKV, 1), 128);
          }
          let e = &cx.e;
@@ -987,7 +1242,7 @@ index c96fa17..41cd94d 100644
              self.go(e, C_COMB, "k_attn_combine", &ca, (NH, 1, 1), 128);
          }
          // ---- output projection + post-conv (+ residual unless this layer starts a new block)
-@@ -1815,7 +2307,7 @@ impl Engine {
+@@ -1815,7 +2479,7 @@ impl Engine {
          let ma = MoeArgs {
              logits_off: ar.rlog, bias_off: l.exp_bias, sel_off: sel, x_off,
              norm_off: -1, ss_off: -1, ss_n: 0, eps: self.eps,
@@ -996,9 +1251,12 @@ index c96fa17..41cd94d 100644
              act_off: ar.act, wscale: self.wscale, beta: self.situ_beta, lbeta: self.situ_lbeta,
              dn_lo: l.dn.off as u32, dn_hi: (l.dn.off >> 32) as u32, dn_expert_bytes: l.dn.expert_bytes as u32, dn_row_bytes: l.dn.row_bytes,
              dn_type: l.dn.ty, out_off: Arena::vec(out), res_off: Arena::vec(mid) as i32, cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32,
-@@ -1825,11 +2317,21 @@ impl Engine {
+@@ -1823,13 +2487,23 @@ impl Engine {
+         };
+         // ---- experts
          self.go(e, C_GU, "k_moe_gu", &ma, (FF / 4, TOPK, 1), 128);
-         self.go(e, C_DOWN, "k_moe_down", &ma, (E / 4, 1, 1), 64);
+-        self.go(e, C_DOWN, "k_moe_down", &ma, (E / 4, 1, 1), 64);
++        self.go(e, C_DOWN, "k_moe_down", &ma, (E / 8, 1, 1), 64);
          self.last_out.set(out); self.last_mid.set(mid);
 +
          out
@@ -1018,7 +1276,7 @@ index c96fa17..41cd94d 100644
          let mut a = GemmArgs { nseg: segs.len() as u32, t: t as u32, ..Default::default() };
          let mut tiles = 0u32;
          for (i, sg) in segs.iter().enumerate() { a.seg[i] = *sg; a.seg[i].tile_start = tiles; tiles += sg.nrows.div_ceil(64); }
-@@ -1929,14 +2431,42 @@ impl Engine {
+@@ -1929,14 +2603,46 @@ impl Engine {
          let prelude = cur;
          let prelude_blocks = blocks.clone();
          let mut bank = (0usize, 0usize);
@@ -1030,6 +1288,10 @@ index c96fa17..41cd94d 100644
              let pinned: Vec<usize> = { let mut p = vec![prelude]; if pass > 0 { p.push(bank.0); p.push(bank.1); } p };
 -            for ip in LOOP_START..LOOP_END { cur = self.layer_b(&e, p0, t, slot_of(pass, ip), ip, cur, &mut blocks, msg, &mut va, &pinned, 0); }
 +            for ip in LOOP_START..LOOP_END {
++                if !runs_pass(pass, ip, self.pass3) {
++                    if ip % BLOCK == 0 { blocks.push(cur); }
++                    continue;
++                }
 +                cur = self.layer_b(&e, p0, t, slot_of(pass, ip), ip, cur, &mut blocks, msg, &mut va, &pinned, 0);
 +            }
              bank = (blocks[prelude_blocks.len() + 1], cur);
@@ -1063,7 +1325,7 @@ index c96fa17..41cd94d 100644
          if logits {
              let ar = self.ar;
              let last = ((t - 1) * E) as u32;
-@@ -1963,6 +2493,8 @@ impl Engine {
+@@ -1963,6 +2669,8 @@ impl Engine {
          let vo = |i: usize| b.vec(i);
          let ctl = msg.map(|_| &self.loops[ip - LOOP_START]);
          let cs_slot = (slot * NCH * 3) as u32;
@@ -1072,7 +1334,7 @@ index c96fa17..41cd94d 100644
          let tt = t as u32;
          let es = E as u32;
          let hatt = self.hgemm;      // fp16 path: k_attn_h, half q / gate, router on the fp16 FFN input
-@@ -1998,7 +2530,8 @@ impl Engine {
+@@ -1998,7 +2706,8 @@ impl Engine {
              xin = b.cin;
          } else {
              let nn: Vec<i32> = if l.swa { vec![l.attn_norm] } else { norms.to_vec() };
@@ -1082,7 +1344,7 @@ index c96fa17..41cd94d 100644
              if self.hgemm { for q in 0..nq as usize { ja.hout[q] = b.xh[q] as i32; } ja.nof32 = 0xF; }
              self.mix_t(e, C_MIXA, &[ja], t);
              xin = if l.swa { [b.inp[0]; 3] } else { [b.inp[0], b.inp[1], b.inp[2]] };
-@@ -2058,9 +2591,9 @@ impl Engine {
+@@ -2058,9 +2767,9 @@ impl Engine {
              self.bind_kv(e, false);
          }
          if l.swa { kcopy(t.min(EXT), p0 + t - t.min(EXT), 1); }
@@ -1094,7 +1356,7 @@ index c96fa17..41cd94d 100644
          self.go(e, C_KVPREP, "k_state_upd", &su, (NKV * HD / 256, 1, 1), 256);
          // ---- attention (causal, query-tiled)
          let aa = AttnBArgs { t: tt, p0: p0 as u32, ring: 0, cap, k_base: pk, v_base: pv,
-@@ -2071,8 +2604,27 @@ impl Engine {
+@@ -2071,8 +2780,27 @@ impl Engine {
                                   gate_off: sh(b.gate, if qgh { NH * HD / 2 } else { NH * HD }), out_off: sh(b.agh, NH * HD / 2), ghalf: qgh as u32, ..aa };
              self.go(e, C_ATTN, "k_attn_h", &ah, (n.div_ceil(32), NH, 1), 256);
          }
@@ -1124,7 +1386,7 @@ index c96fa17..41cd94d 100644
          // ---- output projection + post-conv (+ residual)
          if self.hgemm {
              if !hatt { self.tohalf(e, C_WO, b.attn_g, NH * HD, b.agh, NH * HD, NH * HD, t, None); e.barrier(); }
-@@ -2087,7 +2639,7 @@ impl Engine {
+@@ -2087,7 +2815,7 @@ impl Engine {
          let cv = ConvBArgs { y_off: sh(b.wo_y, E), ldy: es, res_off: sh(vo(cur), E), out_off: sh(vo(mid), E), cs_off: cs_slot + (2 * NKV * HD * 3) as u32,
                               convw_off: l.attn_post_conv, has_res: (!block_start) as u32, pad: 0 };
          self.go(e, C_WOPOST, "k_postconv_b", &cv, (E / 256, n, 1), 256);
@@ -1133,7 +1395,7 @@ index c96fa17..41cd94d 100644
          self.go(e, C_WOPOST, "k_state_upd", &su, (E / 256, 1, 1), 256);
          if block_start { blocks.push(cur); }
          // ---- FFN input
-@@ -2112,6 +2664,22 @@ impl Engine {
+@@ -2112,6 +2840,22 @@ impl Engine {
          else { self.gemm(e, C_ROUTER, &[rs], n); }
          let ta = TopkBArgs { logits_off: b.rlog, bias_off: l.exp_bias, sel_off: b.sel, t: nn_, wscale: self.wscale, pad: [0; 3] };
          self.go(e, C_TOPK, "k_topk_b", &ta, (n, 1, 1), 32);
@@ -1150,13 +1412,13 @@ index c96fa17..41cd94d 100644
 +                cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32, convw_off: l.ffn_post_conv, pad: [0; 3],
 +            };
 +            self.go(e, C_GU, "k_moe_gu", &ma, (FF / 4, TOPK, 1), 128);
-+            self.go(e, C_DOWN, "k_moe_down", &ma, (E / 4, 1, 1), 64);
++            self.go(e, C_DOWN, "k_moe_down", &ma, (E / 8, 1, 1), 64);
 +            return out;
 +        }
          let tile = 32usize;
          if self.hgemm {
              let ra = Route3Args { sel_off: b.sel, t: nn_, perm_off: b.perm, inv_off: b.inv, aw_off: b.aw, ind_off: b.ind, gu_y: (FF / 32) as u32,
-@@ -2175,7 +2743,7 @@ impl Engine {
+@@ -2175,7 +2919,7 @@ impl Engine {
          let cv = ConvBArgs { y_off: sh(b.ffn_y, E), ldy: es, res_off: sh(vo(mid), E), out_off: sh(vo(out), E), cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32,
                               convw_off: l.ffn_post_conv, has_res: 1, pad: 0 };
          self.go(e, C_FFNPOST, "k_postconv_b", &cv, (E / 256, n, 1), 256);
@@ -1217,7 +1479,7 @@ index ceb08c5..20e587d 100644
          match self.kv.get(k) {
              Some(Value::U(u)) => *u,
 diff --git a/src/kernels.metal b/src/kernels.metal
-index 49c1bab..6963f72 100644
+index 49c1bab..2b2b796 100644
 --- a/src/kernels.metal
 +++ b/src/kernels.metal
 @@ -60,6 +60,7 @@ struct block_q4_K { half d; half dmin; uchar scales[12]; uchar qs[128]; };
@@ -1520,7 +1782,15 @@ index 49c1bab..6963f72 100644
      const float gt = simd_sum(sumf[0]), up = simd_sum(sumf[1]);
      if (lane == 0) {
          const float act = a.beta * tanh(gt / a.beta) * sigm(gt) * (a.lbeta > 0 ? a.lbeta * tanh(up / a.lbeta) : up);
-@@ -778,7 +969,19 @@ inline void down_rows(device const uchar * eb, uint row0, uint row_bytes, uint t
+@@ -771,14 +962,26 @@ kernel void k_moe_gu(device const uchar * W [[buffer(0)]], device const uchar *
+ // down projection for all TOPK experts at once + weighted sum + post-conv + residual. Q8_0 or Q5_0 rows (K = FF).
+ // lane handles (expert, block) items f = lane + 32*s (TOPK*36 = 288 = 9*32); packed (unaligned) loads.
+ #define DN_NSG 2
+-#define DN_NR  2
++#define DN_NR  4
+ 
+ template <int NR>
+ inline void down_rows(device const uchar * eb, uint row0, uint row_bytes, uint type, int b, thread const float4 * xv, float wk, thread float * acc) {
      for (int rr = 0; rr < NR; rr++) {
          device const uchar * rowp = eb + (ulong) (row0 + rr) * row_bytes;
          float sum = 0;
@@ -1541,7 +1811,7 @@ index 49c1bab..6963f72 100644
              device const block_q8_0 * bq = (device const block_q8_0 *) rowp + b;
              device const packed_char4 * q = (device const packed_char4 *) bq->qs;
              for (int i = 0; i < 8; i++) sum += dot(xv[i], float4(char4(q[i])));
-@@ -800,7 +1003,7 @@ inline void down_rows(device const uchar * eb, uint row0, uint row_bytes, uint t
+@@ -800,19 +1003,20 @@ inline void down_rows(device const uchar * eb, uint row0, uint row_bytes, uint t
      }
  }
  
@@ -1550,7 +1820,13 @@ index 49c1bab..6963f72 100644
                         device float * CS [[buffer(4)]], constant MoeArgs & a [[buffer(5)]],
                         uint tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
      const uint row0 = (tg * DN_NSG + sg) * DN_NR;
-@@ -812,7 +1015,7 @@ kernel void k_moe_down(device const uchar * W [[buffer(0)]], device const uchar
+     const ulong base = ulong(a.dn_hi) << 32 | a.dn_lo;
+-    float acc[DN_NR] = {0, 0};
++    float acc[DN_NR];
++    for (int r = 0; r < DN_NR; r++) acc[r] = 0;
+     for (int s = 0; s < 9; s++) {
+         const int f = lane + 32 * s, k = f / 36, b = f % 36;
+         device const float4 * x4 = (device const float4 *) (A + a.act_off + k * FF + b * 32);
          float4 xv[8];
          for (int i = 0; i < 8; i++) xv[i] = x4[i];
          const int e = (int) A[a.sel_off + k];
@@ -1559,7 +1835,7 @@ index 49c1bab..6963f72 100644
      }
      for (int rr = 0; rr < DN_NR; rr++) {
          const float y = simd_sum(acc[rr]);
-@@ -861,3 +1064,16 @@ kernel void k_argmax2(device float * A [[buffer(2)]], constant ArgmaxArgs & a [[
+@@ -861,3 +1065,16 @@ kernel void k_argmax2(device float * A [[buffer(2)]], constant ArgmaxArgs & a [[
      int c = best == m ? idx : 0x7fffffff; c = simd_min(c);
      if (lane == 0) toks[a.out_index] = c;
  }
@@ -1577,7 +1853,7 @@ index 49c1bab..6963f72 100644
 +    if (lane == 0) A[a.out_off] = acc[0];
 +}
 diff --git a/src/main.rs b/src/main.rs
-index 4e90d93..f6af77a 100644
+index 4e90d93..a179681 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -1,4 +1,5 @@
@@ -1586,7 +1862,60 @@ index 4e90d93..f6af77a 100644
  mod gguf;
  mod metal;
  mod sampler;
-@@ -104,6 +105,7 @@ fn softcap(x: f32, c: f32) -> f32 { if c > 0.0 { c * (x / c).tanh() } else { x }
+@@ -11,6 +12,7 @@ use objc2_metal::{MTLBuffer, MTLCommandBuffer};
+ use sampler::Sampler;
+ use session::{Renderer, Session};
+ use std::io::{BufRead, Write};
++use std::time::Instant;
+ use tokenizer::Tokenizer;
+ 
+ const DEFAULT_MODEL: &str = "~/.lmstudio/models/lmstudio-community/Inkling-2-Mini-GGUF/Inkling-2-Mini-Q4_K_M.gguf";
+@@ -39,11 +41,14 @@ options:
+   --kv-disk         keep only half of the (exact) K/V cache in memory while generating; the older half lives in a
+                     temporary file and is read back for every token (slower generation)
+   --kv8             8-bit K/V cache: half the cache memory, NOT exact (the default fp16 cache is)
++  --kv-save PATH    after the prefill, save the session (K/V + conv state + tokens) so `--kv-load` can skip it
++  --kv-load PATH    restore a saved session instead of prefilling; the prompt (if given) must match the snapshot
+   --raw             do not apply the chat template; print special tokens";
+ 
+ struct Opts {
+     model: String, prompt: String, n: usize, ctx: usize, raw: bool, effort: String, reference: String, quiet: bool, stop: usize,
+-    system: String, temp: f32, top_p: f32, top_k: usize, seed: u64, hide_thinking: bool, n_set: bool,
++    system: String, temp: f32, top_p: f32, top_k: usize, seed: u64, hide_thinking: bool, n_set: bool, prompt_set: bool,
++    kv_save: Option<String>, kv_load: Option<String>,
+ }
+ 
+ fn parse() -> (String, Opts) {
+@@ -52,13 +57,16 @@ fn parse() -> (String, Opts) {
+     let home = std::env::var("HOME").unwrap_or_default();
+     let mut o = Opts { model: DEFAULT_MODEL.replace('~', &home), prompt: "Write a haiku about the ocean.".into(), n: 2048, ctx: 16384,
+                        raw: false, effort: "high".into(), reference: String::new(), quiet: false, stop: 1, system: String::new(),
+-                       temp: 1.0, top_p: 0.95, top_k: 64, seed: 0, hide_thinking: false, n_set: false };
++                       temp: 1.0, top_p: 0.95, top_k: 64, seed: 0, hide_thinking: false, n_set: false, prompt_set: false,
++                       kv_save: None, kv_load: None };
+     while let Some(a) = args.next() {
+         let mut v = || args.next().unwrap_or_else(|| { eprintln!("missing value for {a}"); std::process::exit(2) });
+         match a.as_str() {
+             "-m" | "--model" => o.model = v(),
+-            "-p" | "--prompt" => o.prompt = v(),
+-            "-f" | "--file" => o.prompt = std::fs::read_to_string(v()).expect("read prompt file"),
++            "-p" | "--prompt" => { o.prompt = v(); o.prompt_set = true; }
++            "-f" | "--file" => { o.prompt = std::fs::read_to_string(v()).expect("read prompt file"); o.prompt_set = true; }
++            "--kv-save" => o.kv_save = Some(v()),
++            "--kv-load" => o.kv_load = Some(v()),
+             "-n" => { o.n = v().parse().unwrap(); o.n_set = true; }
+             "-c" | "--ctx" => o.ctx = v().parse::<usize>().unwrap().div_ceil(64) * 64,
+             "--raw" => o.raw = true,
+@@ -80,6 +88,8 @@ fn parse() -> (String, Opts) {
+         }
+     }
+     if o.seed == 0 { o.seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64; }
++    if o.kv_save.is_some() && o.kv_load.is_some() { eprintln!("--kv-save and --kv-load are mutually exclusive"); std::process::exit(2); }
++    if (o.kv_save.is_some() || o.kv_load.is_some()) && cmd != "run" { eprintln!("--kv-save/--kv-load are only supported by `run`"); std::process::exit(2); }
+     (cmd, o)
+ }
+ 
+@@ -104,21 +114,54 @@ fn softcap(x: f32, c: f32) -> f32 { if c > 0.0 { c * (x / c).tanh() } else { x }
  
  fn run(o: &Opts) {
      let eng = Engine::load(&o.model, o.ctx);
@@ -1594,7 +1923,83 @@ index 4e90d93..f6af77a 100644
      let tk = Tokenizer::load(&eng.g);
      if std::env::var("INK_KV_PREALLOC").is_ok() { eng.reserve(o.ctx, false); }     // dev: no cache growth (to compare against)
      let mut sess = Session::new(&eng, &tk);
-@@ -233,6 +235,18 @@ fn check(o: &Opts) {
+     let mut sampler = Sampler::new(o.temp, o.top_k, o.top_p, eng.softcap, o.seed);
+-    let text = if o.raw { o.prompt.clone() } else { first_turn(o, &o.prompt) };
+-    let toks = tk.encode(&text, true);
+-    eng.prepare(toks.len(), toks.len());       // working memory for this prompt, mapped before the prefill starts
+-    let first = sess.prefill(&toks);
+     let mut out = std::io::stdout();
+     let mut r = Renderer::new(!o.hide_thinking, o.raw);
++    let first = if let Some(path) = &o.kv_load {
++        // restore the post-prefill session and skip the prefill entirely
++        let t0 = Instant::now();
++        sess.load_snapshot(path).unwrap_or_else(|e| { eprintln!("[inkling] cannot restore {path}: {e}"); std::process::exit(1); });
++        let restore = t0.elapsed();
++        if o.prompt_set {
++            let text = if o.raw { o.prompt.clone() } else { first_turn(o, &o.prompt) };
++            let want = tk.encode(&text, true);
++            let got: Vec<u32> = (0..sess.n_past).map(|i| eng.token_at(i)).collect();
++            if want != got {
++                eprintln!("[inkling] {path}: the prompt does not match the snapshot ({} tokens encoded, {} in the snapshot)",
++                          want.len(), got.len());
++                std::process::exit(1);
++            }
++        }
++        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
++        eprintln!("[inkling] restored {:.0} MiB session snapshot in {:.0} ms: {} tokens, {}",
++                  size as f64 / 1048576.0, restore.as_secs_f64() * 1e3, sess.n_past, kv_note(&eng, sess.n_past));
++        sess.restored_first()
++    } else {
++        let text = if o.raw { o.prompt.clone() } else { first_turn(o, &o.prompt) };
++        let toks = tk.encode(&text, true);
++        eng.prepare(toks.len(), toks.len());       // working memory for this prompt, mapped before the prefill starts
++        let first = sess.prefill(&toks);
++        if let Some(path) = &o.kv_save {
++            let t0 = Instant::now();
++            let bytes = sess.save_snapshot(path).unwrap_or_else(|e| { eprintln!("[inkling] cannot save {path}: {e}"); std::process::exit(1); });
++            let save = t0.elapsed();
++            eprintln!("[inkling] saved session snapshot {path}: {:.0} MiB in {:.0} ms ({} tokens, {})",
++                      bytes as f64 / 1048576.0, save.as_secs_f64() * 1e3, sess.n_past, kv_note(&eng, sess.n_past));
++        }
++        first
++    };
+     sess.generate(first, o.n, &mut sampler, |t| { if !o.quiet { r.push(&tk, t, &mut out); } true });
+     r.end(&mut out);
+     let s = sess.stats;
+-    eprintln!("\n[inkling] prompt {} tok @ {:.1} tok/s | generated {} tok @ {:.2} tok/s{} | {} at {} tokens",
+-              s.prompt_tokens, s.prompt_tokens as f64 / s.prompt_time.as_secs_f64(), s.gen_tokens, s.gen_tokens as f64 / s.gen_time.as_secs_f64(),
++    let prompt = if s.prompt_tokens > 0 {
++        format!("prompt {} tok @ {:.1} tok/s", s.prompt_tokens, s.prompt_tokens as f64 / s.prompt_time.as_secs_f64())
++    } else { "prompt restored from snapshot".to_string() };
++    eprintln!("\n[inkling] {prompt} | generated {} tok @ {:.2} tok/s{} | {} at {} tokens",
++              s.gen_tokens, s.gen_tokens as f64 / s.gen_time.as_secs_f64(),
+               if sampler.greedy() { " (greedy)" } else { "" }, kv_note(&eng, sess.n_past), sess.n_past);
+ }
+ 
+@@ -195,12 +238,19 @@ fn check(o: &Opts) {
+     let eng = Engine::load(&o.model, o.ctx);
+     eng.reserve(o.ctx, false); eng.ensure_batch(eng.chunk);      // dev tool: everything pre-allocated
+     let toks: Vec<u32> = std::fs::read_to_string(format!("{}.tokens", o.reference)).unwrap().lines().map(|l| l.trim().parse().unwrap()).collect();
+-    let raw = std::fs::read(format!("{}.logits", o.reference)).unwrap();
+     let nv = eng.n_vocab;
+-    let reflog: Vec<f32> = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
++    // no `.logits` file: just dump our own (INK_LOGITS_OUT) instead of comparing
++    let reflog: Vec<f32> = match std::fs::read(format!("{}.logits", o.reference)) {
++        Ok(raw) => raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect(),
++        Err(_) => Vec::new(),
++    };
+     // the dump may hold only the last positions (trimmed references): align it to the end of the token list
+     assert!(reflog.len() % nv == 0 && reflog.len() <= toks.len() * nv);
+-    let first_ref = toks.len() - reflog.len() / nv;
++    let first_ref = if reflog.is_empty() { toks.len() } else { toks.len() - reflog.len() / nv };
++    // dev: INK_LOGITS_OUT=path dumps the softcapped logits of every INK_LOGITS_EVERY-th position (raw f32, in order)
++    let dump = std::env::var("INK_LOGITS_OUT").ok();
++    let every = std::env::var("INK_LOGITS_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(1usize).max(1);
++    let mut dumped: Vec<f32> = Vec::new();
+     eng.reset();
+     eng.set_tokens(0, &toks);
+     // --pf N: prefill the first N tokens as one batch, then decode the rest one by one
+@@ -233,8 +283,21 @@ fn check(o: &Opts) {
              let (kb, vb) = v.split_once(',').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap())).unwrap();
              if pf > 0 && pos + 1 == pf { eng.kv_quant_sim(0, pf, kb, vb); } else { eng.kv_quant_sim(pos, pos + 1, kb, vb); }
          }
@@ -1612,8 +2017,26 @@ index 4e90d93..f6af77a 100644
 +        }
          let lg: Vec<f32> = eng.logits().iter().map(|&x| softcap(x, eng.softcap)).collect();
          for x in eng.logits() { bits_hash = (bits_hash ^ x.to_bits() as u64).wrapping_mul(0x100000001b3); }
++        if dump.is_some() && pos % every == 0 { dumped.extend_from_slice(&lg); }
          if pos < first_ref { continue; }
-@@ -302,11 +316,19 @@ fn prof(o: &Opts) {
+         let r = &reflog[(pos - first_ref) * nv..(pos - first_ref + 1) * nv];
+         let am = |v: &[f32]| v.iter().enumerate().fold((0, f32::MIN), |b, (i, &x)| if x > b.1 { (i, x) } else { b }).0;
+@@ -248,7 +311,13 @@ fn check(o: &Opts) {
+         worst = worst.max(kl);
+         println!("pos {pos:3} tok {:6} argmax ours {a1:6} ref {a2:6} {} maxdiff {maxdiff:.4} KL {kl:.6}", toks[pos], if a1 == a2 { "OK " } else { "XX " });
+     }
+-    println!("argmax agreement {agree}/{} worst KL {worst:.6}", toks.len() - first_ref.max(pf.saturating_sub(1)));
++    if !reflog.is_empty() { println!("argmax agreement {agree}/{} worst KL {worst:.6}", toks.len() - first_ref.max(pf.saturating_sub(1))); }
++    if let Some(p) = &dump {
++        let mut bytes = Vec::with_capacity(dumped.len() * 4);
++        for x in &dumped { bytes.extend_from_slice(&x.to_le_bytes()); }
++        std::fs::write(p, &bytes).unwrap();
++        eprintln!("wrote {} positions x {nv} logits to {p}", dumped.len() / nv);
++    }
+     eprintln!("logit bits hash {bits_hash:016x}");
+     if eng.tier_on() {
+         let (n, (rb, rt)) = (toks.len(), eng.tier_io());
+@@ -302,11 +371,19 @@ fn prof(o: &Opts) {
      let toks: Vec<u32> = (0..o.ctx.min(4096)).map(|i| if vary { ((i as u64 * 2654435761u64) % 150000) as u32 + 1000 } else { 1000 }).collect();
      eng.set_tokens(0, &toks);
      let pos = o.n.min(o.ctx - 64);   // profile at this context position
@@ -1635,7 +2058,7 @@ index 4e90d93..f6af77a 100644
          ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
          ts[reps / 2] * 1e3
      };
-@@ -416,6 +438,14 @@ fn vcost(o: &Opts) {
+@@ -416,6 +493,14 @@ fn vcost(o: &Opts) {
  fn main() {
      let (cmd, o) = parse();
      match cmd.as_str() {
@@ -1650,6 +2073,34 @@ index 4e90d93..f6af77a 100644
          "check" => check(&o),
          "debug" => debug(&o),
          "prof" => prof(&o),
+@@ -426,7 +511,7 @@ fn main() {
+             let eng = Engine::load(&o.model, 4096);
+ 
+             println!("k_moe_gu   (prod): {:6.1} GB/s", eng.kbench_moe("k_moe_gu", (engine::FF / 4, 8), 128));
+-            println!("k_moe_down (prod): {:6.1} GB/s", eng.kbench_moe("k_moe_down", (engine::E / 4, 1), 64));
++            println!("k_moe_down (prod): {:6.1} GB/s", eng.kbench_moe("k_moe_down", (engine::E / 8, 1), 64));
+         }
+         "kgemm" => {
+             let eng = Engine::load(&o.model, 4096);
+@@ -612,6 +697,18 @@ fn main() {
+             }
+         }
+         "bw" => { let eng = Engine::load(&o.model, 4096); eng.bw_weights(); }
++        "kattn" => {
++            // decode attention alone: the 8 full-attention slots, the 40 sliding-window slots, or all of them per token
++            let eng = Engine::load(&o.model, o.ctx);
++            let kerns = std::env::var("INK_AKERNEL").unwrap_or("k_attn_q1".into());
++            let reps: usize = std::env::var("INK_REPS").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
++            for kern in kerns.split(',') {
++                for (mode, name) in [(0u32, "full"), (1, "swa "), (2, "all ")] {
++                    let (ms, bytes) = eng.kattn_bench(kern, mode, o.ctx - 64, reps);
++                    println!("{kern:>12} {name} {ms:8.3} ms/token  {:6.1} GB/s", bytes as f64 / ms / 1e6);
++                }
++            }
++        }
+         "kbench" => {
+             let eng = Engine::load(&o.model, 4096);
+             if std::env::var("INK_KB_Q4").is_ok() { for (n, nr, nsg) in [("kb_dev_2_2", 2, 2), ("kb_dev_2_4", 2, 4), ("kb_dev_4_2", 4, 2),
 diff --git a/src/metal.rs b/src/metal.rs
 index 80d1314..55c70d8 100644
 --- a/src/metal.rs
@@ -1681,6 +2132,113 @@ index 80d1314..55c70d8 100644
      }
      #[inline] pub fn pso(&self, p: &Pso) { self.e.setComputePipelineState(p); }
      #[inline] pub fn buf(&self, b: &Buf, off: usize, idx: usize) { unsafe { self.e.setBuffer_offset_atIndex(Some(b), off, idx); } }
+diff --git a/src/pipe.rs b/src/pipe.rs
+new file mode 100644
+index 0000000..82d1105
+--- /dev/null
++++ b/src/pipe.rs
+@@ -0,0 +1,101 @@
++//! `inkling pipe`: a line-oriented worker for an external HTTP server.
++//!
++//! Reads one JSON request per line on stdin, writes JSON events per line on stdout.
++//! The caller renders the model's chat template and parses the protocol tokens;
++//! this worker only tokenizes, reuses the KV prefix, prefills, and decodes.
++
++use crate::engine::Engine;
++use crate::sampler::Sampler;
++use crate::session::Session;
++use crate::tokenizer::Tokenizer;
++use serde_json::{json, Value};
++use std::io::{BufRead, Write};
++
++fn emit(out: &mut impl Write, v: &Value) {
++    let _ = writeln!(out, "{v}");
++    let _ = out.flush();
++}
++
++pub fn run(model: &str, ctx: usize) {
++    let eng = Engine::load(model, ctx);
++    let tk = Tokenizer::load(&eng.g);
++    let mut sess = Session::new(&eng, &tk);
++    let mut tokens: Vec<u32> = Vec::new();
++    let mut out = std::io::stdout();
++    emit(&mut out, &json!({"type":"ready","ctx":eng.max_ctx,"model":model}));
++
++    let stdin = std::io::stdin();
++    for line in stdin.lock().lines() {
++        let Ok(line) = line else { break };
++        if line.trim().is_empty() { continue; }
++        let req: Value = match serde_json::from_str(&line) {
++            Ok(v) => v,
++            Err(e) => { emit(&mut out, &json!({"type":"err","msg":format!("bad json: {e}")})); continue; }
++        };
++        let prompt = req["prompt"].as_str().unwrap_or("");
++        let max_tokens = req["max_tokens"].as_u64().unwrap_or(256) as usize;
++        let temp = req["temperature"].as_f64().unwrap_or(0.0) as f32;
++        let top_p = req["top_p"].as_f64().unwrap_or(1.0) as f32;
++        let top_k = req["top_k"].as_u64().unwrap_or(0) as usize;
++        let seed = req["seed"].as_u64().unwrap_or(0);
++
++        let toks = tk.encode(prompt, true);
++        if toks.is_empty() { emit(&mut out, &json!({"type":"err","msg":"empty prompt"})); continue; }
++        if toks.len() + 2 >= eng.max_ctx {
++            emit(&mut out, &json!({"type":"err","msg":format!("prompt {} tokens exceeds context {}", toks.len(), eng.max_ctx)}));
++            continue;
++        }
++
++        // ---- prefix reuse -------------------------------------------------
++        let np = sess.n_past;
++        let reuse = np > 0 && tokens.len() >= np && toks.len() >= np && toks[..np] == tokens[..np];
++        if !reuse {
++            sess = Session::new(&eng, &tk);
++            tokens.clear();
++        }
++        let start = sess.n_past;
++        let mut suffix: Vec<u32> = toks[start..].to_vec();
++        if let Some(p) = sess.pending_token() {
++            if suffix.first() == Some(&p) { suffix.remove(0); }
++        }
++        let first = if suffix.is_empty() {
++            sess = Session::new(&eng, &tk);
++            tokens.clear();
++            sess.prefill(&toks)
++        } else {
++            sess.prefill(&suffix)
++        };
++        tokens = toks.clone();
++
++        // ---- decode -------------------------------------------------------
++        let mut sampler = Sampler::new(temp, top_k, top_p, eng.softcap, seed);
++        let mut gen: Vec<u32> = Vec::new();
++        let mut utf8: Vec<u8> = Vec::new();
++        let n = sess.generate(first, max_tokens.max(1), &mut sampler, |t| {
++            gen.push(t);
++            utf8.extend_from_slice(&tk.decode_bytes(t));
++            let valid = match std::str::from_utf8(&utf8) { Ok(_) => utf8.len(), Err(e) => e.valid_up_to() };
++            if valid > 0 {
++                let s = String::from_utf8_lossy(&utf8[..valid]).into_owned();
++                utf8.drain(..valid);
++                emit(&mut out, &json!({"type":"tok","id":t,"s":s}));
++            }
++            true
++        });
++        if !utf8.is_empty() {
++            emit(&mut out, &json!({"type":"tok","id":0,"s":String::from_utf8_lossy(&utf8)}));
++        }
++        tokens.extend_from_slice(&gen);
++        let s = sess.stats;
++        emit(&mut out, &json!({
++            "type":"done",
++            "n_past": sess.n_past,
++            "prompt_tokens": s.prompt_tokens,
++            "gen_tokens": s.gen_tokens,
++            "prompt_ms": s.prompt_time.as_secs_f64()*1e3,
++            "gen_ms": s.gen_time.as_secs_f64()*1e3,
++            "tokens": gen,
++            "n": n,
++        }));
++    }
++}
 diff --git a/src/prefill.metal b/src/prefill.metal
 index c0b729c..46389e4 100644
 --- a/src/prefill.metal
@@ -1926,10 +2484,77 @@ index c0b729c..46389e4 100644
  // ---- loop controllers, gain/forget GEMM with the apply fused into the epilogue (fp16 path).
  // TG = (128-token tile, job, 32-channel block): rows = 32 gain + 32 forget rows of the block, K = 64 (the controller state g, half).
 diff --git a/src/session.rs b/src/session.rs
-index c92982e..44ef4d0 100644
+index c92982e..9d891e2 100644
 --- a/src/session.rs
 +++ b/src/session.rs
-@@ -16,6 +16,7 @@ pub struct Session<'a> {
+@@ -1,13 +1,65 @@
+ //! A generation session: owns the context (tokens + KV/conv state on the GPU), prefill and decode loops.
+ 
+-use crate::engine::Engine;
++use crate::engine::{Engine, EXT};
+ use crate::metal::CmdBuf;
+ use crate::sampler::Sampler;
+ use crate::tokenizer::Tokenizer;
+ use objc2_metal::MTLCommandBuffer;
+ use std::collections::VecDeque;
++use std::io::{Read, Write};
+ use std::time::{Duration, Instant};
+ 
++/// on-disk session snapshot: post-prefill K/V cache + conv state + token buffer, so a long prompt prefills once
++const SNAP_MAGIC: [u8; 8] = *b"INKSNP01";
++const SNAP_VERSION: u32 = 1;
++/// a snapshot is only accepted by the same model, context length and K/V cache width (flags bit 0: --kv8)
++const SNAP_FLAG_KV8: u32 = 1;
++
++#[derive(Clone, Copy)]
++struct SnapHead {
++    flags: u32, model_id: u64, max_ctx: u64, n_past: u64, n_vocab: u64, swa_cap: u64, full_cap: u64,
++    swa_bytes: u64, full_bytes: u64, cs_bytes: u64, toks_bytes: u64, logits_bytes: u64, softcap: u32,
++}
++
++impl SnapHead {
++    const LEN: usize = 8 + 4 + 4 + 11 * 8 + 4 + 4;
++
++    fn write(&self, w: &mut impl Write) -> std::io::Result<()> {
++        let mut b = Vec::with_capacity(Self::LEN);
++        b.extend_from_slice(&SNAP_MAGIC);
++        b.extend_from_slice(&SNAP_VERSION.to_le_bytes());
++        b.extend_from_slice(&self.flags.to_le_bytes());
++        for x in [self.model_id, self.max_ctx, self.n_past, self.n_vocab, self.swa_cap, self.full_cap,
++                  self.swa_bytes, self.full_bytes, self.cs_bytes, self.toks_bytes, self.logits_bytes] {
++            b.extend_from_slice(&x.to_le_bytes());
++        }
++        b.extend_from_slice(&self.softcap.to_le_bytes());
++        b.extend_from_slice(&0u32.to_le_bytes());
++        debug_assert_eq!(b.len(), Self::LEN);
++        w.write_all(&b)
++    }
++
++    fn read(r: &mut impl Read) -> std::io::Result<SnapHead> {
++        let mut b = [0u8; Self::LEN];
++        r.read_exact(&mut b)?;
++        if b[..8] != SNAP_MAGIC { return Err(bad("not an inkling session snapshot")); }
++        let ver = u32::from_le_bytes(b[8..12].try_into().unwrap());
++        if ver != SNAP_VERSION { return Err(bad(&format!("snapshot format version {ver}, this build reads {SNAP_VERSION}"))); }
++        let mut at = 16usize;
++        let mut u64s = [0u64; 11];
++        for x in u64s.iter_mut() {
++            *x = u64::from_le_bytes(b[at..at + 8].try_into().unwrap());
++            at += 8;
++        }
++        let softcap = u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
++        Ok(SnapHead { flags: u32::from_le_bytes(b[12..16].try_into().unwrap()), model_id: u64s[0], max_ctx: u64s[1], n_past: u64s[2],
++                      n_vocab: u64s[3], swa_cap: u64s[4], full_cap: u64s[5], swa_bytes: u64s[6], full_bytes: u64s[7],
++                      cs_bytes: u64s[8], toks_bytes: u64s[9], logits_bytes: u64s[10], softcap })
++    }
++}
++
++fn bad(msg: &str) -> std::io::Error { std::io::Error::new(std::io::ErrorKind::InvalidData, msg) }
++
+ pub struct Session<'a> {
+     pub eng: &'a Engine,
+     pub tk: &'a Tokenizer,
+@@ -16,6 +68,7 @@ pub struct Session<'a> {
      /// a sampled token not yet fed through the model (it becomes the first input of the next step)
      pending: Option<u32>,
      pub stats: Stats,
@@ -1937,7 +2562,7 @@ index c92982e..44ef4d0 100644
  }
  
  #[derive(Default, Clone, Copy)]
-@@ -26,10 +27,12 @@ pub struct Stats { pub prompt_tokens: usize, pub prompt_time: Duration, pub gen_
+@@ -26,10 +79,93 @@ pub struct Stats { pub prompt_tokens: usize, pub prompt_time: Duration, pub gen_
  impl<'a> Session<'a> {
      pub fn new(eng: &'a Engine, tk: &'a Tokenizer) -> Session<'a> {
          eng.reset();
@@ -1948,10 +2573,91 @@ index c92982e..44ef4d0 100644
      pub fn ctx_left(&self) -> usize { self.eng.max_ctx.saturating_sub(self.n_past + 1) }
 +    /// a sampled token that is emitted but not yet in the KV cache
 +    pub fn pending_token(&self) -> Option<u32> { self.pending }
++
++    /// Save the post-prefill session state (K/V cache, conv state, token buffer, last logits, n_past and the metadata
++    /// needed to reject a mismatched model/context) to `path`. Returns the file size in bytes.
++    /// Must be called with an idle GPU and no pending token, i.e. right after a prefill.
++    pub fn save_snapshot(&self, path: &str) -> std::io::Result<u64> {
++        let eng = self.eng;
++        if eng.tier_configured() { return Err(bad("--kv-disk cannot be snapshotted (the cache lives in a temporary file)")); }
++        if std::env::var("INK_SPEC").is_ok() { return Err(bad("session snapshots do not capture the speculative (INK_SPEC) conv-state history")); }
++        if self.pending.is_some() { return Err(bad("snapshot must be taken right after a prefill, before generation")); }
++        if self.n_past == 0 { return Err(bad("nothing has been prefilled")); }
++        let (swa_cap, full_cap) = eng.kv_caps();
++        let (swa_bytes, full_bytes) = eng.kv_bytes_for(swa_cap, full_cap);
++        let h = SnapHead {
++            flags: if eng.kv8 { SNAP_FLAG_KV8 } else { 0 },
++            model_id: eng.model_id(), max_ctx: eng.max_ctx as u64, n_past: self.n_past as u64, n_vocab: eng.n_vocab as u64,
++            swa_cap: swa_cap as u64, full_cap: full_cap as u64, swa_bytes: swa_bytes as u64, full_bytes: full_bytes as u64,
++            cs_bytes: eng.cs_bytes() as u64, toks_bytes: ((self.n_past + 1) * 4) as u64, logits_bytes: (eng.n_vocab * 4) as u64,
++            softcap: eng.softcap.to_bits(),
++        };
++        let f = std::fs::File::create(path)?;
++        let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
++        h.write(&mut w)?;
++        eng.save_cs(&mut w)?;
++        eng.save_tokens(self.n_past + 1, &mut w)?;
++        eng.save_logits(&mut w)?;
++        eng.save_kv(&mut w)?;
++        w.flush()?;
++        Ok(SnapHead::LEN as u64 + h.cs_bytes + h.toks_bytes + h.logits_bytes + h.swa_bytes + h.full_bytes)
++    }
++
++    /// Restore a snapshot written by `save_snapshot` and skip the prefill: `n_past`, the K/V cache, the conv state and
++    /// the token buffer (including the argmax token at `n_past`) are exactly the post-prefill state.
++    /// Rejects a snapshot from a different model, context length or K/V cache width instead of silently using it.
++    pub fn load_snapshot(&mut self, path: &str) -> std::io::Result<()> {
++        let eng = self.eng;
++        if eng.tier_configured() { return Err(bad("--kv-disk cannot restore a session snapshot")); }
++        if std::env::var("INK_SPEC").is_ok() { return Err(bad("session snapshots do not capture the speculative (INK_SPEC) conv-state history")); }
++        let f = std::fs::File::open(path)?;
++        let mut r = std::io::BufReader::with_capacity(1 << 20, f);
++        let h = SnapHead::read(&mut r)?;
++        if (h.flags & !SNAP_FLAG_KV8) != 0 { return Err(bad("snapshot has unknown flags")); }
++        if ((h.flags & SNAP_FLAG_KV8) != 0) != eng.kv8 {
++            return Err(bad(if eng.kv8 { "snapshot was written with the fp16 cache, this run uses --kv8" }
++                           else { "snapshot was written with --kv8, this run uses the fp16 cache" }));
++        }
++        if h.model_id != eng.model_id() { return Err(bad("snapshot was written by a different model")); }
++        if h.max_ctx != eng.max_ctx as u64 {
++            return Err(bad(&format!("snapshot context length {} differs from this run's {}", h.max_ctx, eng.max_ctx)));
++        }
++        if h.n_vocab != eng.n_vocab as u64 || h.softcap != eng.softcap.to_bits() { return Err(bad("snapshot vocabulary/softcap differs")); }
++        let (n_past, swa_cap, full_cap) = (h.n_past as usize, h.swa_cap as usize, h.full_cap as usize);
++        if n_past == 0 || n_past + 1 > eng.max_ctx { return Err(bad("snapshot context position out of range")); }
++        if swa_cap % 64 != 0 || swa_cap < 64 || swa_cap > EXT || swa_cap < (n_past + 1).min(EXT) {
++            return Err(bad(&format!("snapshot sliding-window capacity {swa_cap} is inconsistent")));
++        }
++        if full_cap % 64 != 0 || full_cap < 64 || full_cap > eng.max_ctx || full_cap < n_past + 1 {
++            return Err(bad(&format!("snapshot K/V capacity {full_cap} is inconsistent")));
++        }
++        let (swa_bytes, full_bytes) = eng.kv_bytes_for(swa_cap, full_cap);
++        if h.swa_bytes != swa_bytes as u64 || h.full_bytes != full_bytes as u64
++            || h.cs_bytes != eng.cs_bytes() as u64 || h.toks_bytes != ((n_past + 1) * 4) as u64
++            || h.logits_bytes != (eng.n_vocab * 4) as u64 {
++            return Err(bad("snapshot payload sizes do not match this engine"));
++        }
++        // a fresh session state: zeroed completion counters and conv state, then the snapshot payload
++        eng.reset();
++        eng.load_cs(&mut r)?;
++        let mut tb = vec![0u8; (n_past + 1) * 4];
++        r.read_exact(&mut tb)?;
++        let toks: Vec<u32> = tb.chunks_exact(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect();
++        eng.set_tokens(0, &toks);
++        eng.load_logits(&mut r)?;
++        eng.load_kv(&mut r, swa_cap, full_cap)?;
++        self.n_past = n_past;
++        self.pending = None;
++        self.hist = toks[..n_past].to_vec();
++        Ok(())
++    }
++
++    /// the first token to generate after `load_snapshot` (the argmax the prefill left in the token buffer)
++    pub fn restored_first(&self) -> u32 { self.eng.token_at(self.n_past) }
  
      /// Feed `toks` (preceded by any pending sampled token) through the model in prefill chunks.
      /// Returns the greedy next token (argmax of the last position); logits stay available in the engine.
-@@ -40,6 +43,18 @@ impl<'a> Session<'a> {
+@@ -40,6 +176,18 @@ impl<'a> Session<'a> {
          assert!(self.n_past + all.len() < self.eng.max_ctx, "context full ({} tokens)", self.eng.max_ctx);
          let t0 = Instant::now();
          self.eng.tier_leave(self.n_past);       // (--kv-disk) a prefill attends through the whole cache in memory
@@ -1970,7 +2676,7 @@ index c92982e..44ef4d0 100644
          self.eng.set_tokens(self.n_past, &all);
          let end = self.n_past + all.len();
          self.eng.reserve(end + 1, true);
-@@ -56,7 +71,9 @@ impl<'a> Session<'a> {
+@@ -56,7 +204,9 @@ impl<'a> Session<'a> {
              p0 += t;
          }
          last.unwrap().waitUntilCompleted();
@@ -1980,7 +2686,7 @@ index c92982e..44ef4d0 100644
          self.stats.prompt_tokens += all.len();
          self.stats.prompt_time += t0.elapsed();
          self.eng.token_at(end)
-@@ -73,6 +90,75 @@ impl<'a> Session<'a> {
+@@ -73,6 +223,75 @@ impl<'a> Session<'a> {
          let eos = self.tk.eos;
          eng.release_batch();      // the prefill arena is not needed while generating
          let mut tok = if sampler.greedy() { first } else { sampler.sample(eng.logits()) };
@@ -2056,7 +2762,7 @@ index c92982e..44ef4d0 100644
          let mut n = 1usize;
          let mut stop = tok == eos || !on_token(tok) || n >= max || self.ctx_left() < 2;
          if sampler.greedy() {
-@@ -170,3 +256,22 @@ impl Renderer {
+@@ -170,3 +389,22 @@ impl Renderer {
          let _ = out.flush();
      }
  }
@@ -2092,110 +2798,3 @@ index 1e847fa..ad7d738 100644
      llama_model * model = llama_model_load_from_file(argv[1], mp);
      const llama_vocab * vocab = llama_model_get_vocab(model);
      int n = -llama_tokenize(vocab, prompt.c_str(), prompt.size(), NULL, 0, true, true);
-diff --git a/src/pipe.rs b/src/pipe.rs
-new file mode 100644
-index 0000000..82d1105
---- /dev/null
-+++ b/src/pipe.rs
-@@ -0,0 +1,101 @@
-+//! `inkling pipe`: a line-oriented worker for an external HTTP server.
-+//!
-+//! Reads one JSON request per line on stdin, writes JSON events per line on stdout.
-+//! The caller renders the model's chat template and parses the protocol tokens;
-+//! this worker only tokenizes, reuses the KV prefix, prefills, and decodes.
-+
-+use crate::engine::Engine;
-+use crate::sampler::Sampler;
-+use crate::session::Session;
-+use crate::tokenizer::Tokenizer;
-+use serde_json::{json, Value};
-+use std::io::{BufRead, Write};
-+
-+fn emit(out: &mut impl Write, v: &Value) {
-+    let _ = writeln!(out, "{v}");
-+    let _ = out.flush();
-+}
-+
-+pub fn run(model: &str, ctx: usize) {
-+    let eng = Engine::load(model, ctx);
-+    let tk = Tokenizer::load(&eng.g);
-+    let mut sess = Session::new(&eng, &tk);
-+    let mut tokens: Vec<u32> = Vec::new();
-+    let mut out = std::io::stdout();
-+    emit(&mut out, &json!({"type":"ready","ctx":eng.max_ctx,"model":model}));
-+
-+    let stdin = std::io::stdin();
-+    for line in stdin.lock().lines() {
-+        let Ok(line) = line else { break };
-+        if line.trim().is_empty() { continue; }
-+        let req: Value = match serde_json::from_str(&line) {
-+            Ok(v) => v,
-+            Err(e) => { emit(&mut out, &json!({"type":"err","msg":format!("bad json: {e}")})); continue; }
-+        };
-+        let prompt = req["prompt"].as_str().unwrap_or("");
-+        let max_tokens = req["max_tokens"].as_u64().unwrap_or(256) as usize;
-+        let temp = req["temperature"].as_f64().unwrap_or(0.0) as f32;
-+        let top_p = req["top_p"].as_f64().unwrap_or(1.0) as f32;
-+        let top_k = req["top_k"].as_u64().unwrap_or(0) as usize;
-+        let seed = req["seed"].as_u64().unwrap_or(0);
-+
-+        let toks = tk.encode(prompt, true);
-+        if toks.is_empty() { emit(&mut out, &json!({"type":"err","msg":"empty prompt"})); continue; }
-+        if toks.len() + 2 >= eng.max_ctx {
-+            emit(&mut out, &json!({"type":"err","msg":format!("prompt {} tokens exceeds context {}", toks.len(), eng.max_ctx)}));
-+            continue;
-+        }
-+
-+        // ---- prefix reuse -------------------------------------------------
-+        let np = sess.n_past;
-+        let reuse = np > 0 && tokens.len() >= np && toks.len() >= np && toks[..np] == tokens[..np];
-+        if !reuse {
-+            sess = Session::new(&eng, &tk);
-+            tokens.clear();
-+        }
-+        let start = sess.n_past;
-+        let mut suffix: Vec<u32> = toks[start..].to_vec();
-+        if let Some(p) = sess.pending_token() {
-+            if suffix.first() == Some(&p) { suffix.remove(0); }
-+        }
-+        let first = if suffix.is_empty() {
-+            sess = Session::new(&eng, &tk);
-+            tokens.clear();
-+            sess.prefill(&toks)
-+        } else {
-+            sess.prefill(&suffix)
-+        };
-+        tokens = toks.clone();
-+
-+        // ---- decode -------------------------------------------------------
-+        let mut sampler = Sampler::new(temp, top_k, top_p, eng.softcap, seed);
-+        let mut gen: Vec<u32> = Vec::new();
-+        let mut utf8: Vec<u8> = Vec::new();
-+        let n = sess.generate(first, max_tokens.max(1), &mut sampler, |t| {
-+            gen.push(t);
-+            utf8.extend_from_slice(&tk.decode_bytes(t));
-+            let valid = match std::str::from_utf8(&utf8) { Ok(_) => utf8.len(), Err(e) => e.valid_up_to() };
-+            if valid > 0 {
-+                let s = String::from_utf8_lossy(&utf8[..valid]).into_owned();
-+                utf8.drain(..valid);
-+                emit(&mut out, &json!({"type":"tok","id":t,"s":s}));
-+            }
-+            true
-+        });
-+        if !utf8.is_empty() {
-+            emit(&mut out, &json!({"type":"tok","id":0,"s":String::from_utf8_lossy(&utf8)}));
-+        }
-+        tokens.extend_from_slice(&gen);
-+        let s = sess.stats;
-+        emit(&mut out, &json!({
-+            "type":"done",
-+            "n_past": sess.n_past,
-+            "prompt_tokens": s.prompt_tokens,
-+            "gen_tokens": s.gen_tokens,
-+            "prompt_ms": s.prompt_time.as_secs_f64()*1e3,
-+            "gen_ms": s.gen_time.as_secs_f64()*1e3,
-+            "tokens": gen,
-+            "n": n,
-+        }));
-+    }
-+}
