@@ -31,7 +31,7 @@ table and method in [`RESULTS.md`](RESULTS.md), "Engine shoot-out".
 | engine (weights) | turns/min | aggregate out t/s | per-stream t/s | TTFT p50 / p90 |
 |---|---:|---:|---:|---:|
 | Flash-Next IQ3_S (Splash 1.7.0 + DFlash2), `ENGINE=splash` | 16.6-17.7 | 92-101 | 119-127 | 7-7.6 / 20-21 s |
-| **Inkling 2 Mini Q4_K_M (ErisInky m5max), `./serve.sh`** | **17.2** | 68 | 24 | **2.6 / 6.1 s** |
+| **Inkling 2 Mini Q4_K_M (ErisInky m5max), `./serve.sh`** | **18.1** | 72 | 25 | **2.3 / 6.0 s** |
 | Inkling 2 Mini IQ4_NL (llama.cpp, day 0), `ENGINE=inkling` | 7.3 | 30 | 13 | 5 / 13 s |
 | Splash 1.6.0 (Qwen3.8-27B MLX 4-bit + DFlash2), previous default | 15.0-16.0 | 64-72 | 27-34 | 2.2-3.4 / 10-14 s |
 | Kapitsa 0.2.31 (`27b` 4-bit + DFlash2, 4 slots) | 10.7-11.2 | 45-47 | 15 | 1.7-2.1 / 4.6 s |
@@ -40,10 +40,12 @@ table and method in [`RESULTS.md`](RESULTS.md), "Engine shoot-out".
 | mlx-serve 26.11.2, as previously shipped (`NP=2` cache budget) | 3.9 | 6 | 18 | 11.5 / 128 s |
 
 **Inkling 2 Mini on ErisInky is now the default** (bolded row), because on the
-same 4-session, 128k replay it matches Flash-Next's turn rate (17.2 vs 16.6-17.7
-turns/min) with 1/3 the memory (30 vs 93 GiB) and TTFT p90 6.1 s instead of
-20-21 s. It trades per-stream decode (24 vs 119) and Flash-Next's 125B-class
+same 4-session, 128k replay it beats Flash-Next's turn rate (18.1 vs 16.6-17.7
+turns/min) with 1/3 the memory (30 vs 93 GiB) and TTFT p90 6.0 s instead of
+20-21 s. It trades per-stream decode (25 vs 119) and Flash-Next's 125B-class
 quality for the memory and latency win; Flash-Next remains `ENGINE=splash`.
+The `m5max` engine tracks upstream main with the M5 split-K tuning and the
+ported batched-lane OpenAI serve (RESULTS.md).
 
 The llama.cpp Inkling row (day 0, IQ4_NL) is ~2.3× slower in turns/min,
 ~3.3× slower in aggregate output and ~10× slower per stream than Flash-Next

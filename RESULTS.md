@@ -260,10 +260,18 @@ M5 knob sweep (decode t/s @ 30k, rebased): `INK_SPLITS=8` → 69.3, **16 (defaul
 `INK_NO_TENSOR` → 80.9 — the register-epilogue / M5-tensor toggles are neutral
 for decode (they drive prefill GEMMs, not decode attention).
 
-Remaining step: port the fork's OpenAI serve (batched lanes) onto the lib
-crate so the fleet can run `m5max-rebased`; until then `m5max` (with serve)
-stays the `ENGINE=erisinky` binary, and the bench wins above are the ceiling
-the serve should reach once ported.
+The serve was then ported onto the lib engine (engine lane layer, session
+state, Metal recorder/replay, `server.rs`, `serve`/`render` bins) and landed as
+the fork's `m5max` (`de8bb83`). Same fleet replay on the ported build:
+
+| arm | turns/min | agg out t/s | stream p50 | TTFT p50 / p90 | peak GiB |
+|---|---:|---:|---:|---:|---:|
+| **Inkling @ ErisInky m5max (de8bb83, ported)** | **18.07** | 71.65 | 25.1 | 2.31 / 6.0 | 30.2 |
+| Inkling @ ErisInky m5max (cf66f3b, pre-port) | 17.24 | 68.25 | 24.3 | 2.56 / 6.14 | 30.4 |
+| Flash-Next @ Splash (ref) | 16.6-17.7 | 92-101 | 119-127 | 7-7.6 / 20-21 | 93 |
+
+The ported `m5max` now exceeds Flash-Next on the fleet's turns/min at 1/3 the
+memory — the upstream kernels + M5 split-K + batched-lane serve together.
 
 #### Non-Metal is not the fix
 

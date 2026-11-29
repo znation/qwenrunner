@@ -134,10 +134,11 @@ inkling)
 
 erisinky)
   # Inkling 2 Mini on ErisInky's OpenAI server (znation/erisinky@m5max: Rust +
-  # Metal 4, mmaps GGUF, lanes decode together in batched steps). Measured on
-  # the same tumwater replay (RESULTS.md, "Inkling 2 Mini day 0"): 17.24
-  # turns/min vs Flash-Next's 16.6-17.7 at 30.4 GiB (vs 93) and TTFT p90 6.1 s
-  # (vs 20-21), with Inkling's ~27B-class quality rather than Flash-Next's.
+  # Metal 4, mmaps GGUF, lanes decode together in batched steps; m5max tracks
+  # upstream main + M5 split-K + the ported serve). Measured on the same
+  # tumwater replay (RESULTS.md, "Inkling 2 Mini day 0"): 18.07 turns/min vs
+  # Flash-Next's 16.6-17.7 at 30.2 GiB (vs 93) and TTFT p90 6.0 s (vs 20-21),
+  # with Inkling's ~27B-class quality rather than Flash-Next's.
   # Requires the m5max build of the fork; ~/opt/models/Inkling-2-Mini-Q4_K_M.
   BIN="${ERISINKY_BIN:-$HOME/opt/erisinky-fork/target/release/inkling}"
   [ -x "$BIN" ] || BIN="$(command -v inkling || true)"
