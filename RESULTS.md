@@ -2427,3 +2427,50 @@ DSpark on by default (`MTP=1`, `SPEC_TYPE=draft-dspark`, `NGLD=0`,
 levers attack the same per-token fixed cost (dispatch gaps) and should
 compound once the fusion is ported — that port is the top software
 follow-up.
+
+## Inkling 2 Mini: fusion port to the DSpark graph — engages, does not compound **[clean]**
+
+Ported the vkopt fusion hooks onto the `33aeb17f` graph (the 3-way apply
+conflicted in the 3 Inkling model files; the Vulkan-side and
+llama-graph.cpp hunks applied cleanly). The port re-expresses the
+patch's restructuring on upstream's current code, preserving upstream's
+operand orders and layouts: `block_stack` with per-block RMS norms
+(`push_block` — identical math to norm-after-concat, since rms_norm
+normalizes each depth row independently), pass-level bank-state
+precompute in `inkling2_loop`, `mix_states` with hoisted transpose,
+cached F32 attention-mask casts, cached zero sinks, single-token
+convolve/sinks/control fast paths, and forward-expand placement for the
+subgraph fuser. Two upstream deltas forced adaptations: the messages
+relayout (`[LOOP_CTRL_COUNT, n_embd, n_tokens]`) makes per-ctrl slices
+strided in n_embd, so the b12628 no-copy decode slice does not transfer
+(contiguous copies stay; `ggml_reshape_2d` on a strided view asserts —
+found by the first build crashing at load); and `mix()`'s swapped
+`mul_mat` operand order changes the `mixed` tensor layout, so its
+slicing keeps upstream's cont form.
+
+Measured (Vega, experts on CPU, DPM high):
+
+| build | decode, no spec | decode, DSpark |
+|---|---:|---:|
+| stock `33aeb17f` | 5.6 t/s | 10.2 t/s |
+| ported fusion | **8.3–8.9 t/s** | ~9–10 (noise-indistinguishable from stock) |
+| b12628 fusion (previous) | 7.0–7.6 t/s | n/a |
+
+The fusion engages and beats the original b128 port (the block_stack /
+pass-bank restructure removes graph nodes beyond the shader fusions).
+But it does **not compound with DSpark**: the verify pass runs the
+target graph at n_tokens = 2–4 (the drafted batch), so the single-token
+decode fast paths (`ssm_conv_decode`, direct per-head sinks, private-norm
+control) never execute during verify — speculation removed exactly the
+workload the fusion optimizes. Outputs drift vs upstream numerics (fp
+reassociation in the restructured op order), as with the b12628 fusion
+build; outputs stay coherent.
+
+Shipped default stays **stock `33aeb17f` + DSpark (10.2 t/s)** — the
+ported build is neutral with DSpark on and carries numerics drift. The
+port is persisted at
+`znation/llama.cpp` branch `inkling-vk2-port` (commit `60968c13`) for a
+no-spec rung (`MTP=0` + fusion would be 8.6 vs 9.3 — still worse than
+DSpark) and for future verify-shaped fusion work: fusing the 2–4-token
+verify graph is the remaining compound, and needs upstream's graph to
+expose batch-size-agnostic fusion patterns.
