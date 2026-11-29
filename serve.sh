@@ -150,6 +150,13 @@ erisinky)
   # conversation KV cache: the binary's 8192 MiB default evicts 4 x ~55k-token
   # sessions (each ~3.4 GiB), dropping the replay's cache-hit rate to a
   # re-prefill cliff; 16384 holds all four (measured 0.96 hit, 17.24 turns/min).
+  # prefill is ~14x faster with the M5 tensor-GEMM path (INK_NO_TENSOR off) and
+  # ~2x with the register-epilogue hgemm (INK_NO_HGEMM off); these envs leak from
+  # the calling shell and silently gut the fleet's prefill, so refuse to serve.
+  if [ -n "${INK_NO_TENSOR:-}" ] || [ -n "${INK_NO_HGEMM:-}" ]; then
+    echo "serve: INK_NO_TENSOR/INK_NO_HGEMM disable the M5 prefill path (measured ~14x/~2x slower); unset them and retry" >&2
+    exit 1
+  fi
   CACHE_MIB="${CACHE_MIB:-16384}"
   ARGS=(serve -m "$MODEL" --host "$HOST" --port "$PORT" --alias "$ALIAS"
         --alias "$OLD_ID" --alias "$LEGACY_ID"

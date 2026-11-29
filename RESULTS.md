@@ -260,6 +260,28 @@ M5 knob sweep (decode t/s @ 30k, rebased): `INK_SPLITS=8` → 69.3, **16 (defaul
 `INK_NO_TENSOR` → 80.9 — the register-epilogue / M5-tensor toggles are neutral
 for decode (they drive prefill GEMMs, not decode attention).
 
+#### M5 prefill / neural-accelerator path is already maxed (2026-11-29)
+
+Prefill is where the M5 tensor GEMM path matters, and the default config is the
+maximum (all on an M5 Max, `powermode 2` = High Power, 30k prompt):
+
+| config | prefill t/s vs default |
+|---|---:|
+| **default (tensor + hgemm, chunk 4096)** | **3,890** |
+| `INK_NO_TENSOR=1` (simdgroup, no M5 tensor path) | 285 (13.6× slower) |
+| `INK_NO_HGEMM=1` (no register-epilogue) | 1,779 (2.2× slower) |
+| both off | 1,641 |
+| chunk 1024 / 2048 / **4096 (def)** / 8192 / 16384 | 3,233 / 3,450 / **3,888** / 3,766 / 3,749 |
+
+The M5 tensor-GEMM path + register-epilogue hgemm are doing the prefill work
+(default is ~14× the fallback), and **4096 is the prefill-chunk optimum**
+(bigger chunks are slower — the batch arena's occupancy drops). So the fleet's
+prefill is already maxed on this M5; the remaining prefill headroom is at deep
+context (128k prefill is ~2.0k t/s, attention-bound not matmul-bound), which is
+the sparse/fused-attention (kv256k) lever, not the matmul path. `serve.sh`
+now refuses to start with `INK_NO_TENSOR`/`INK_NO_HGEMM` set (they leak from
+the shell and silently gut prefill).
+
 The serve was then ported onto the lib engine (engine lane layer, session
 state, Metal recorder/replay, `server.rs`, `serve`/`render` bins) and landed as
 the fork's `m5max` (`de8bb83`). Same fleet replay on the ported build:
