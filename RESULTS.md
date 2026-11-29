@@ -296,6 +296,32 @@ Measured with the same 8.2 GiB model:
 The upstream wins are in `batch`/`kv256k` and require the M5 fp16 tensor path;
 the standard dense single-stream path is slower on M1 than the pre-4be5bed
 fork. Latest is kept side-by-side rather than replacing the faster M1 build.
+### Latest B=1 streaming path on M1
+
+`inkling kv-run` was added on the latest tree to drive the actual
+`Kv256kPool` B=1 streaming path: the prompt is prefilled by the dense engine,
+then `load_session_from_engine` compresses its KV into WHT-KV4 pages and
+decode runs through `encode_decode_step_b1_mv` (streaming `k_mv` projections,
+`k_wo_mv_hcs`, `k_moe_gu`, `k_moe_down_hcs`, Tiered-SWA, sparse WHT attention).
+
+Measured at 5.6k with the same model:
+
+| path | decode |
+|---|---:|
+| old fork hybrid + q1 | **14.6 t/s** |
+| latest `kv-run` B=1 streaming | 1.50 t/s |
+| latest B=1, skip gate-up | 9.32 t/s |
+| latest B=1, skip attention | 1.55 t/s |
+
+The B=1 streaming path runs functionally on M1 once the M5 assert is bypassed,
+but it is not competitive: **gate-up alone costs ~7.8 t/s**, against ~2.1 t/s
+for the same `k_moe_gu` in the old hybrid. Tiered-SWA off, WHT-2 sketches off,
+centroids on, and 8/32/128 top-k pages do not change the picture (1.5-1.6 t/s).
+Sparse attention is not the bottleneck; the tail of the B=1 MoE path is.
+
+This path targets 256K/compressed-KV serving on M5. It does not beat the dense
+M1 hybrid at 64k.
+
 
 
 

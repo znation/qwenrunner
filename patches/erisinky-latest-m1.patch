@@ -739,6 +739,101 @@ index 8c660b5..71dc64b 100644
 +    down_rows<1>(eb, 0, a.row_bytes, a.type, 0, xv, 1.0f, acc);
 +    if (lane == 0) A[a.out_off] = acc[0];
 +}
+diff --git a/src/kv256k.rs b/src/kv256k.rs
+index 3080a46..c5f8328 100644
+--- a/src/kv256k.rs
++++ b/src/kv256k.rs
+@@ -2329,7 +2329,7 @@ impl<'a> Kv256kPool<'a> {
+     }
+ 
+     pub fn try_new(eng: &'a Engine, mut cfg: Kv256kConfig) -> Result<Self, String> {
+-        assert!(eng.hgemm, "Kv256kPool requires M5 fp16 tensor path");
++        // M1 port: B=1 streaming decode uses scalar matvec/HCS kernels; prefill is done by the dense engine.
+         assert!(cfg.page_toks == 64 || cfg.page_toks == 128, "page_toks must be 64 or 128");
+         assert!(matches!(cfg.kv_bits, 4 | 3 | 33 | 2), "kv_bits must be 4, 3 (K3V2), 33 (KV3), or 2");
+         cfg.max_active_batch = cfg.max_active_batch.max(1);
+@@ -4611,7 +4611,7 @@ impl<'a> Kv256kPool<'a> {
+             let ma = MoeArgs {
+                 logits_off: da.rlog, bias_off: l.exp_bias, sel_off: da.sel, x_off,
+                 norm_off: -1, ss_off: -1, ss_n: 0, eps: self.eng.eps,
+-                gu_lo: l.gu.off as u32, gu_hi: (l.gu.off >> 32) as u32, gu_expert_bytes: l.gu.expert_bytes as u32, gu_row_bytes: l.gu.row_bytes,
++                gu_lo: l.gu.off as u32, gu_hi: (l.gu.off >> 32) as u32, gu_expert_bytes: l.gu.expert_bytes as u32, gu_row_bytes: l.gu.row_bytes, gu_type: l.gu.ty,
+                 act_off: da.b1_act, wscale: self.eng.wscale, beta: self.eng.situ_beta, lbeta: self.eng.situ_lbeta,
+                 ..Default::default()
+             };
+@@ -4746,10 +4746,11 @@ impl<'a> Kv256kPool<'a> {
+     /// skipping the 200K-vocab LM head & argmax when ingesting non-final prompt tokens!
+     pub fn step_one(&mut self, sess: &mut Kv256kSession, tok_in: u32, compute_argmax: bool) -> Result<u32, String> {
+         sess.next_tok = tok_in;
++        let extra: u32 = std::env::var("KV_SKIP").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+         let skip = if compute_argmax {
+-            0
++            extra
+         } else {
+-            (1 << C_OMIX) | (1 << C_LMHEAD) | (1 << C_ARGMAX)
++            extra | (1 << C_OMIX) | (1 << C_LMHEAD) | (1 << C_ARGMAX)
+         };
+         let (cb, pinned) = self.encode_decode_step_impl(
+             std::slice::from_mut(sess),
+diff --git a/src/main.rs b/src/main.rs
+index 5545d70..4d606a2 100644
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -716,6 +716,7 @@ fn main() {
+             let eff: f32 = effort_str(&o.effort).parse().unwrap_or(0.0);
+             kv256k::run_needle_1m_10m(&eng, &tk, o.topk_pages, eff, &o.subtest);
+         }
++        "kv-run" => run_kv_run(&o),
+         "kv-share-probe" => {
+             let eng = Engine::load(&o.model, o.ctx);
+             let tk = Tokenizer::load(&eng.g);
+@@ -726,6 +727,46 @@ fn main() {
+     }
+ }
+ 
++
++fn run_kv_run(o: &Opts) {
++    use inkling::kv256k::{DuoHeadConfig, Kv256kConfig, Kv256kPool, Kv256kSession};
++    let eng = Engine::load(&o.model, o.ctx);
++    let tk = Tokenizer::load(&eng.g);
++    let text = if o.raw { o.prompt.clone() } else { first_turn(o, &o.prompt) };
++    let toks = tk.encode(&text, true);
++    let mut sess = Session::new(&eng, &tk);
++    let first = sess.prefill(&toks);
++    let n = if o.n_set { o.n } else { 64 };
++    let n_pages = o.ctx.div_ceil(64) + 8;
++    let cfg = Kv256kConfig {
++        max_active_batch: 1, max_ctx: o.ctx, page_toks: 64, kv_bits: 4, top_k_pages: o.topk_pages.max(1),
++        use_centroids: std::env::var("KV_CENT").is_ok(), use_wht2_sketch: std::env::var("KV_NO_WHT2").is_err(),
++        use_tiered_swa: std::env::var("KV_NO_TSWA").is_err(), swa_inner_fp16: std::env::var("KV_SWA8").is_err(),
++        use_dc_mean: std::env::var("KV_DC").is_ok(),
++        duo: DuoHeadConfig::all_retrieval(), max_mem_bytes: 8 << 30,
++        sum_pool_pages: n_pages, hot_full_pages: n_pages, chunk_cap: 0,
++    };
++    let mut pool = match Kv256kPool::try_new(&eng, cfg) {
++        Ok(p) => p,
++        Err(e) => { eprintln!("kv-run: pool: {e}"); return; }
++    };
++    let mut ks = Kv256kSession::new(0);
++    if let Err(e) = pool.load_session_from_engine(&mut ks, sess.n_past, first) {
++        eprintln!("kv-run: load_session_from_engine: {e}"); return;
++    }
++    let t0 = std::time::Instant::now();
++    let mut tok = first;
++    let mut nout = 0usize;
++    for _ in 0..n {
++        match pool.step_one(&mut ks, tok, true) {
++            Ok(t) => { tok = t; nout += 1; if tok == tk.eos { break; } }
++            Err(e) => { eprintln!("kv-run: step: {e}"); break; }
++        }
++    }
++    let dt = t0.elapsed().as_secs_f64();
++    println!("kv-run: prompt {} tok, decoded {} tok @ {:.2} tok/s", toks.len(), nout, nout as f64 / dt);
++}
++
+ fn run_batch(o: &Opts) {
+     let eng = Engine::load(&o.model, o.ctx);
+     let tk = Tokenizer::load(&eng.g);
 diff --git a/src/metal.rs b/src/metal.rs
 index 80d1314..55c70d8 100644
 --- a/src/metal.rs
