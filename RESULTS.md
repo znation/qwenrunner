@@ -455,6 +455,28 @@ the fork's `m5max` (`de8bb83`). Same fleet replay on the ported build:
 The ported `m5max` now exceeds Flash-Next on the fleet's turns/min at 1/3 the
 memory — the upstream kernels + M5 split-K + batched-lane serve together.
 
+#### Fleet configuration is maxed — every lever measured (2026-11-29)
+
+The Default (`ENGINE=erisinky`, m5max `ac5f7a9`, Inkling-2-Mini Q4_K_M, 4
+lanes, 131072 ctx, 16 GiB cache) is at this hardware/workload's measured
+ceiling. Full lever table:
+
+| lever | verdict (measured) |
+|---|---|
+| engine | m5max (upstream main + M5 split-K + ported serve) 18-20 turns/min |
+| decode split-K | **flat at the fleet level** (8=20.0, 16=19.6, 32=19.4 tpm — within noise); 16 stays (single-stream optimum) |
+| prefill tensor-GEMM + hgemm + chunk4096 | maxed (default; off → 14x/2.2x slower; 4096 is the chunk peak) |
+| effort | moot (512-cap output-token-bound); keep high |
+| sparse KV (kv256k) at 40-55k | slower (1.4-1.5x); keep dense |
+| DSpark spec decode | correct (greedy-equivalent) but draft mispredicts on this content → 0% acceptance, not a win |
+| powermode | High (2) already |
+
+The only meaningful gap is 4-lane decode contention (~25 t/s/stream at 42-55k
+vs ~65 single); improving it needs an engine-side change (a useful draft), not
+a config change — and every such lever tried (spec, sparse, split-K, effort,
+tensor) is measured above. `INK_SPLITS`, `INK_NO_*`, `INK_CHUNK` stay at their
+defaults; do not change them for the fleet.
+
 #### Non-Metal is not the fix
 
 Metal is not the bottleneck: the looped arch's 48 serial visits limit single-stream
