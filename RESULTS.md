@@ -2540,3 +2540,21 @@ recurrence-sensitive shader (token t's window includes tokens t-1..t-3
 of the same ubatch) for an estimated ~10–20% decode — poor return vs the
 eGPU. Line closed; the port stays on `inkling-vk2-port` as the no-spec
 rung and the base if upstream ever ships batched conv fusion.
+
+## Inkling 2 Mini: batch-threads and load-mode probes **[clean]**
+
+Two probes on the shipped config (CTX=65536 NP=2, GPU drafter, DPM high):
+
+* **`-tb 16`** (batch threads on the 8c/16t i9, vs shipped `-tb = -t = 8`):
+  prefill 25.6 → 17.6 t/s and decode 11.1 → 4.49 t/s — SMT threads contend
+  on the expert gather. Negative on both axes; `-tb = -t = 8` stays.
+* **`--load-mode none`** (the server's own warning suggests it with CPU
+  tensor overrides + mmap): prefill 24.7 vs 25.6 t/s, decode 9.88 vs 11.1,
+  VRAM +284 MiB, and the CPU fully busy during prefill (7.8 cores) where
+  the mmap build idles. No win — but it explains the prefill mechanism:
+  prefill is CPU expert-compute-bound (~18.7 GFLOP/s/core, reasonable for
+  IQ4_NL MoE gather), and with mmap the same compute stalls on page
+  faults for the same wall time (fault stalls are not CPU time, which is
+  why the mmap prefill profiled as "0 cores idle"). Prefill ~25 t/s is
+  near the CPU expert ceiling; the lever is moving experts off the CPU
+  (eGPU), not thread or load-mode tuning.
