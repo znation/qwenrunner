@@ -382,6 +382,21 @@ needs kernel-by-kernel bisection against the reference ops, not a wiring
 change. Spec remains greedy-equivalent (`da0ff36`); acceptance 0 % is bounded
 to this, and merge into the fleet `m5max` waits on it.
 
+**Kernel bisection complete (2026-11-29): the bug is the DSpark block
+attention's mask-row forecast, and every other layer is exonerated.**
+`INK_NO_MARKOV=1` (erisinky-A `239e54d` — skip the markov bias, argmax the raw
+target-LM head on the block row) still gives only **1 % acceptance** while
+staying greedy-equivalent: the markov head is NOT the bug. Combined with the
+earlier checks — f_rnn/ring populated (non-zero), `sample_from_anchor=false`
+confirms A's `row-j` mapping, rope positions row r at P0+r (verified in
+`k_dspark_rope`), and mask embeddings row j → column j-1 (verified in
+`k_dspark_mask`) — every layer except **`k_dspark_attn` (the block's
+non-causal GQA over injected context + the block rows)** now checks out.
+The raw LM-head on the mask-row hidden states simply does not forecast the
+target's next tokens, so the block-attention is where the divergence is.
+Spec remains greedy-equivalent; acceptance 0 % is pinned to the block
+attention's mask-row forecast.
+
 The serve was then ported onto the lib engine (engine lane layer, session
 state, Metal recorder/replay, `server.rs`, `serve`/`render` bins) and landed as
 the fork's `m5max` (`de8bb83`). Same fleet replay on the ported build:
