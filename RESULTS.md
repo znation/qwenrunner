@@ -62,14 +62,15 @@ integrated `main` is `eb263c0`; the other branches remain separate.
 | MoE | `opt/t1` `f972d3a` | `k_moe_down` 48.7 → 58.7 GB/s in isolation; end-to-end inside noise | yes |
 | pass 3 | `opt/t5` `fd9e8c4` | `INK_PASS3_LAYERS=12,13,14,15,16,17`: 18.85 t/s, quality loss (42/61 argmax, KL p50 0.21) | no, by design |
 | snapshot | `opt/t7` `7d3f235` | 2213 MiB snapshot; save 1.0 s, restore 0.51–0.64 s | yes |
-| batching | `opt/t3` `66d9155` | `inkling duo`: 25.23 t/s aggregate, 12.61+12.61 at 5.6k, 2×32k; 2×64k/48k OOM | yes |
+| batching | `opt/t3` `b962409` | `inkling duo`: **28.3 t/s aggregate** at 2×32k, 25.2 at 5.6k, two-row attention exact; union-expert MoE optional but slower; 2×64k/48k OOM | yes |
 | dense | `opt/t6` `9c8afed` | vectorized Q4_K/Q6_K; no measured gain | yes |
 | DSpark | `opt/t4` `b29dad5` | loads mainline draft, verify exact, **0/18 acceptance**, 4.16 t/s | target exact, no win |
 
 Integrated default at 64k: **16.75–17.06 t/s** (A/B baseline 15.92–16.11),
 5.6k **23.6 t/s**, short **27.5 t/s**, all byte-identical to baseline.
 `--kv-save/--kv-load` restores a 64k session in **0.51 s**; `INK_PASS3_LAYERS`
-is the optional quality/speed knob.
+is the optional quality/speed knob. The duo branch is reproducible with
+`patches/erisinky-duo.patch` on base `3890bd5`.
 
 The earlier 8.38 vs 11.39 gap was the matvec default: `INK_MV_G1` is tested for
 presence, so `INK_MV_G1=0` actually enables the G1 path. M1 now enables G1 by
