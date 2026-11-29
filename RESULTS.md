@@ -232,6 +232,39 @@ lanes decode together in batched steps with a conversation-KV cache. Same
   native server (batched lanes in one engine) is strictly better; the shim's
   per-process engines serialized sampling and hit ~3.7 turns/min.
 
+#### ErisInky rebase: upstream main + M5 split-K (2026-11-28)
+
+The fork's `m5max` cannot be mechanically rebased onto latest upstream: after
+m5max branched (base 3890bd5), upstream restructured the engine into a lib
+crate with new dense kernels (B=1 streaming matvec +54-76% single-stream
+decode, chunked prefill, 256K KV pool). So the m5max-only value — the **M5
+decode split-K sizing by GPU class** (f8a3b05: 16 splits for a Max, 32 for an
+Ultra, 8 otherwise) — was ported onto latest main (4be5bed) as
+`m5max-rebased` (5852532): the fork's `m5max` keeps the working OpenAI serve;
+`m5max-rebased` is `upstream/main + M5 split-K` on the fork.
+
+Q4_K_M, greedy, `inkling bench`:
+
+| context | m5max-rebased | fork m5max (cf66f3b) | upstream main (4be5bed) |
+|---|---:|---:|---:|
+| 5.6k | **96.0** t/s (prefill 4412) | 95.4 (4404) | 91.3 (4364) |
+| 32k | **79.9** (3560) | 70.8 (3959) | — |
+| 138k | **49.7** (2017) | 35.8 (2172) | — |
+
+Rebased wins at every depth. The +40 % at 138k is upstream's depth kernels
+(fork m5max already had split-K 16); the 5.6k gain over upstream main is the
+split-K 16.
+
+M5 knob sweep (decode t/s @ 30k, rebased): `INK_SPLITS=8` → 69.3, **16 (default)
+→ 80.3**, 32 → 78.0 — 16 is the M5 Max optimum. `INK_NO_HGEMM` → 80.6,
+`INK_NO_TENSOR` → 80.9 — the register-epilogue / M5-tensor toggles are neutral
+for decode (they drive prefill GEMMs, not decode attention).
+
+Remaining step: port the fork's OpenAI serve (batched lanes) onto the lib
+crate so the fleet can run `m5max-rebased`; until then `m5max` (with serve)
+stays the `ENGINE=erisinky` binary, and the bench wins above are the ceiling
+the serve should reach once ported.
+
 #### Non-Metal is not the fix
 
 Metal is not the bottleneck: the looped arch's 48 serial visits limit single-stream
