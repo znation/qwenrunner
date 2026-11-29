@@ -2191,3 +2191,45 @@ CPU expert matmuls, so the governor never ramps. Forcing
 * The first `loop1`/`loop2` rows in `_high2.jsonl` are marked `invalid`:
   `-ot` came after `-cmoe` (the first matching override wins), so they ran
   the plain config.
+
+## ErisInky: not runnable here; what to steal **[note]**
+
+[Eriskii/erisinky](https://github.com/Eriskii/erisinky) is a from-scratch
+Rust + Metal 4 inference engine for Inkling 2 Mini — **macOS on Apple
+silicon only** (M5 neural accelerators for prefill GEMMs/attention; every
+compute kernel is hand-fused `.metal`, no CPU fallback). This iMac
+(Intel i9-9900K + Vega, Linux) cannot run it; not built, not attempted.
+Recorded so the ideas are not lost:
+
+* **The idea worth stealing: pre-computed KV for repeated context.** Their
+  `inkling-ikv` harness compiles workspace files into content-hashed KV
+  cartridges offline (or on GPU idle) and stitches them into live context
+  at any offset — Inkling 2 Mini has **no RoPE** on its 8 global
+  full-attention layers and a 1,024-token sliding window on the other 40,
+  so pre-computed KV needs zero re-rotation. Measured 14–99× faster file
+  ingestion than raw prefill. Our analog bottleneck is the same one: fresh
+  agent-scaffold prefill (~4k tokens) and whole-file reads. llama.cpp's
+  existing lever is `-ctxcp` (context checkpoints, already used on the
+  Swift path) plus the server prompt cache for *repeated* prefixes; a
+  true arbitrary-offset KV cartridge would need upstream work (llama.cpp
+  issue, not a config change).
+* **Decision-matrix lens:** their dense-vs-sparse crossover sits at
+  ~70–100K tokens of context (below that, raw prefill wins; above,
+  pre-computed/sparse KV wins). For us: prompt-cache resume vs full
+  re-prefill — the shipped 64k slot is comfortably below any crossover,
+  so plain prefill + prompt cache remains right unless team contexts
+  grow past ~64k.
+* **Corroborations from their measurements:** greedy decoding (`--temp 0`)
+  was *worse* for agent loops (+110 s wall, repeated slice loops) —
+  consistent with Inkling's recommended temp 1.0 / top-p 0.95 / top-k 64
+  serving sampling; our temp-0 benchmark requests are measurement
+  determinism only, not a serving recommendation. And their llama.cpp
+  reference (32.7 tok/s decode on an M5 Pro) is a useful calibration
+  point for what this architecture does on real GPU silicon.
+* **Revisit triggers:** (a) an Apple-silicon Mac joins the fleet —
+  ErisInky + `inkling-ikv` would then be the strongest Inkling serving
+  stack measured anywhere (63 tok/s decode, 2,200 tok/s prefill,
+  1M–10M context at single-digit GiB); (b) team contexts grow past
+  ~64k tokens — then the cartridge/paging idea starts paying on this
+  box too, via llama.cpp upstream; (c) llama.cpp grows a
+  pre-computed-KV or persistent-cross-session prompt-cache story.
