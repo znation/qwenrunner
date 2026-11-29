@@ -366,6 +366,22 @@ the block or the acceptance — a focused kernel/graph fix against the reference
 with the zero-init state and the f_rnn `ctx` read as the first two things to
 reconcile.
 
+**Config verified consistent with PR-32218 (final, 2026-11-29).** The draft
+GGUF (`unsloth/…-dspark-Inkling-2-Mini-Q8_0.gguf`) has `dflash.block_size=8`,
+`dflash.sample_from_anchor=false`, `dflash.has_markov_context=true`,
+`dflash.target_layers=[5,23,41,48]`, `markov_ctx_mix[4]+norm[2304]`, and
+`markov_w1/w2[256,200058]`. That confirms A's ORIGINAL `row-j` mapping (with
+`sample_from_anchor=false`, the draft head starts at i=1 → hidden/base row 1,
+so the j-1 detour was wrong) and that the f_rnn/`ctx` inclusion and `2R+2E`
+joint dims are right. Every structural suspect (row mapping, f_rnn inclusion,
+joint dims, block size, sample_from_anchor) is consistent; the markov bias
+dominates the base logits and is wrong, and f_rnn is populated. So the defect
+is the **kernel-level numeric computation** of the markov head (the
+`ctx_mix`→f_rnn value, the ring write/read index, or the RNN `state` update) —
+needs kernel-by-kernel bisection against the reference ops, not a wiring
+change. Spec remains greedy-equivalent (`da0ff36`); acceptance 0 % is bounded
+to this, and merge into the fleet `m5max` waits on it.
+
 The serve was then ported onto the lib engine (engine lane layer, session
 state, Metal recorder/replay, `server.rs`, `serve`/`render` bins) and landed as
 the fork's `m5max` (`de8bb83`). Same fleet replay on the ported build:
