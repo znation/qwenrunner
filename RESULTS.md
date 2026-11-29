@@ -351,14 +351,20 @@ target boundary" restructure does NOT work (the draft's continuation is already
 poisoned by a wrong `d1`); only the target path is correct. Two ruled-out fixes:
 (1) `propose` at `pos0-1` vs `pos0` changes nothing — proposals are identical;
 (2) shifting the markov link to hidden row `j-1` (so `d1` is the anchor row's
-LM-head) changes nothing — also byte-identical proposals. That (2) insensitivity
-suggests the draft block's 8 rows don't produce the per-position states the code
-assumes (likely the markov proposal is dominated by the zero-initialized RNN
-state / stale `ctx` f_rnn ring, or the per-row hidden states are not
-distinct/populated as intended). Next step: cross-check A's dflash block/markov
-against llama.cpp PR-32218 semantics (per-row position/get, markov init) to find
-why `d1` is computed wrong — a focused reverse-engineering pass, not another
-index guess.
+LM-head) changes nothing — also byte-identical proposals.
+**Cross-checked against llama.cpp PR-32218 (`src/models/dspark.cpp`):** the
+block rows ARE distinct (measured: hidden row sums 24.7/46.2/122.3/101.0), so
+it is not a row-collapse. Instead, BOTH the hidden-row offset AND the ring/ctx
+index leave proposals byte-identical — i.e. the markov head is insensitive to
+hidden and ctx, so the proposal is dominated by `w1`(previous draw) + the RNN
+state, which A **zero-initializes on every `propose()`. PR-32218 says the
+per-draft-row `rnn_state` is the previous row's draw features and the markov is
+a gated RNN carried across block positions, with `sample_from_anchor` (slot 0 =
+a bonus token, not a prediction). So the suspect is the markov head's
+state/`ctx` wiring (`dspark_markov_ctx_mix`/f_rnn ring + zeroed `state`), not
+the block or the acceptance — a focused kernel/graph fix against the reference,
+with the zero-init state and the f_rnn `ctx` read as the first two things to
+reconcile.
 
 The serve was then ported onto the lib engine (engine lane layer, session
 state, Metal recorder/replay, `server.rs`, `serve`/`render` bins) and landed as
