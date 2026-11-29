@@ -202,7 +202,7 @@ index 3b20698..d342d14 100644
  [profile.release]
  opt-level = 3
 diff --git a/src/engine.rs b/src/engine.rs
-index c96fa17..368f739 100644
+index c96fa17..56694e9 100644
 --- a/src/engine.rs
 +++ b/src/engine.rs
 @@ -68,6 +68,7 @@ const KV_CAP0: usize = 64;
@@ -422,6 +422,15 @@ index c96fa17..368f739 100644
          eng
      }
  
+@@ -654,7 +721,7 @@ impl Engine {
+         let n_swa = self.slot_kind.iter().filter(|k| k.0).count();
+         ((if kind == 0 { i * EXT + p % EXT } else { n_swa * EXT + i * self.max_ctx + p }) * REC) as u64
+     }
+-    fn split_target() -> usize { std::env::var("INK_SPLITS").ok().and_then(|v| v.parse().ok()).unwrap_or(8usize) }
++    fn split_target() -> usize { std::env::var("INK_SPLITS").ok().and_then(|v| v.parse().ok()).unwrap_or(128usize) }
+     /// keys per split of a decode attention over `nk` keys (the same division with and without the disk tier, so both sum
+     /// the same keys in the same order)
+     fn split_kps(nk: usize) -> usize { KPS_CHUNK * nk.div_ceil(KPS_CHUNK * Self::split_target()).max(nk.div_ceil(KPS_CHUNK * MAX_SPLIT)) }
 @@ -1145,6 +1212,12 @@ impl Engine {
      pub fn reset(&self) {
          self.tier_reset();
@@ -1029,7 +1038,7 @@ index c96fa17..368f739 100644
          }
 -        else if self.tensor { self.go(e, C_ATTN, "k_attn_bt", &aa, (t.div_ceil(32), NH, 1), 256); }
 -        else { self.go(e, C_ATTN, "k_attn_b", &aa, (t.div_ceil(8), NKV, 1), 128); }
-+        else if t == 1 && std::env::var("INK_QATTN").is_ok() {
++        else if t == 1 && (std::env::var("INK_QATTN").is_ok() || !self.hgemm) && std::env::var("INK_NO_QATTN").is_err() {
 +            let nkeys = if l.swa { (p0 + 1).min(EXT) } else { p0 + 1 };
 +            let kps = Self::split_kps(nkeys);
 +            let nsplit = nkeys.div_ceil(kps);
@@ -1062,7 +1071,7 @@ index c96fa17..368f739 100644
          else { self.gemm(e, C_ROUTER, &[rs], n); }
          let ta = TopkBArgs { logits_off: b.rlog, bias_off: l.exp_bias, sel_off: b.sel, t: nn_, wscale: self.wscale, pad: [0; 3] };
          self.go(e, C_TOPK, "k_topk_b", &ta, (n, 1, 1), 32);
-+        if t == 1 && std::env::var("INK_DECODE_MOE").is_ok() {
++        if t == 1 && (std::env::var("INK_DECODE_MOE").is_ok() || !self.hgemm) {
 +            let mut live: Vec<usize> = blocks.clone(); live.push(mid); live.extend_from_slice(pinned);
 +            let out = va.alloc(&live);
 +            let ma = MoeArgs {
@@ -1839,7 +1848,7 @@ index c0b729c..5f3ca8d 100644
  // ---- loop controllers, gain/forget GEMM with the apply fused into the epilogue (fp16 path).
  // TG = (128-token tile, job, 32-channel block): rows = 32 gain + 32 forget rows of the block, K = 64 (the controller state g, half).
 diff --git a/src/session.rs b/src/session.rs
-index c92982e..8cb74dc 100644
+index c92982e..b954bc8 100644
 --- a/src/session.rs
 +++ b/src/session.rs
 @@ -16,6 +16,7 @@ pub struct Session<'a> {
@@ -1887,7 +1896,7 @@ index c92982e..8cb74dc 100644
              p0 += t;
          }
          last.unwrap().waitUntilCompleted();
-+        if std::env::var("INK_WARM_AFTER").is_ok() { self.eng.warm(); }
++        if std::env::var("INK_WARM_AFTER").is_ok() || !self.eng.hgemm { self.eng.warm(); }
          self.n_past = end;
 +        self.hist.extend_from_slice(&all);
          self.stats.prompt_tokens += all.len();
@@ -1897,7 +1906,7 @@ index c92982e..8cb74dc 100644
          let eos = self.tk.eos;
          eng.release_batch();      // the prefill arena is not needed while generating
          let mut tok = if sampler.greedy() { first } else { sampler.sample(eng.logits()) };
-+        if std::env::var("INK_PREFILL_DECODE").is_ok() {
++        if std::env::var("INK_PREFILL_DECODE").is_ok() || !self.eng.hgemm {
 +            let mut n = 1usize;
 +            let eos = self.tk.eos;
 +            let spec = std::env::var("INK_SPEC").is_ok() && sampler.greedy();

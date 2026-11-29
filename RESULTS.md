@@ -1,3 +1,31 @@
+
+## Correct 64k result on M1 (2026-11-29)
+
+The dense M1 path is now the default on this branch: prefill-per-token
+hybrid + q1 decode, `INK_SPLITS=128`, warm-after, and decode MoE enabled when
+`hgemm == false`. No env flags are required.
+
+```sh
+ERISINKY_DIR=$HOME/opt/erisinky ./scripts/build_erisinky_m1.sh
+head -c 186000 data/prompt_100k.txt > /tmp/p64.txt
+$HOME/opt/erisinky/target/release/inkling run --greedy \
+  -m $HOME/opt/inkling/Inkling-2-Mini-M1-Q2K-Q20.gguf \
+  -c 65536 -f /tmp/p64.txt -n 16
+```
+
+Verified at **65,516 tokens**: coherent greedy continuation:
+
+```text
+!pipinstall.py
+!pip install ipywidgets
+!pip ...
+```
+
+The same 16 greedy tokens were produced by the independent q1 and prefill
+attention paths. Default throughput: **8.38 t/s**; explicit warm/q1 settings
+read 11.39 t/s. This is the correct M1 result; the B1 `Kv256kPool` path remains
+experimental and incorrect past the loaded prefix.
+
 # RESULTS — Apple M1 Pro, 16 GB (and M5 Max history)
 
 Measured evidence for this repo. The first section is this branch's machine,
