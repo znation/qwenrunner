@@ -2474,3 +2474,20 @@ no-spec rung (`MTP=0` + fusion would be 8.6 vs 9.3 — still worse than
 DSpark) and for future verify-shaped fusion work: fusing the 2–4-token
 verify graph is the remaining compound, and needs upstream's graph to
 expose batch-size-agnostic fusion patterns.
+
+## Inkling 2 Mini: DSpark draft-chain sweep — n-max 3 stays **[clean]**
+
+The 27B MTP path's lesson (n-max 6 + p-min 0.5 = +18%) does not transfer
+to DSpark. DNMAX sweep on the shipped config (short prompts, two each):
+
+| DNMAX | decode t/s | acceptance | mean drafted/verify |
+|---|---:|---:|---:|
+| **3** | **10.32 / 9.29** | 0.75 | 3.26 |
+| 6 | 8.83 / 7.77 | 0.52 | 4.10 |
+| 9 | 7.44 / 6.66 | 0.41 | 3.85 |
+
+The drafter's per-token quality degrades with chain length (acceptance
+0.75 → 0.52 → 0.41), and rejected draft positions still cost verify batch
+width and drafter compute — the amortization upside of bigger verify
+batches is eaten by the waste. DNMAX=3 (the unsloth default) stays;
+`DNMAX=` remains the knob for workloads with measurably higher acceptance.
