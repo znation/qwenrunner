@@ -477,6 +477,18 @@ a config change — and every such lever tried (spec, sparse, split-K, effort,
 tensor) is measured above. `INK_SPLITS`, `INK_NO_*`, `INK_CHUNK` stay at their
 defaults; do not change them for the fleet.
 
+**The fleet is at the 4-way bandwidth-bound decode ceiling (2026-11-29).** At
+~39k depth, `inkling batch` scaling: 1-way 34.3 → 4-way 75.1 t/s agg (2.19×,
+per-stream ~19), and **sampled (temp 0.6) 4-way = 75.2** — identical to greedy,
+so sampling adds no penalty. The fleet's ~73 agg == this ceiling; the 4-way
+deep decode is memory-bandwidth-bound (4 lanes share bandwidth over the ~40k-key
+dense attention + MoE reads). The one lever left is **fewer bytes/token = a
+lighter quant**: the engine only dequantizes Q4_K/Q5_K/Q6_K/Q8_0/F16/BF16, so
+adding Q3_K (and IQ3/IQ2) GGUF support + a ~13 GB Inkling Q3 quant could push
+4-way agg from ~75 toward ~100 (+~30 %) — a real, landable engine task, and the
+only remaining throughput avenue after every config/spec/sparse/effort lever is
+measured out.
+
 #### Non-Metal is not the fix
 
 Metal is not the bottleneck: the looped arch's 48 serial visits limit single-stream
