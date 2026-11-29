@@ -202,7 +202,7 @@ index 3b20698..d342d14 100644
  [profile.release]
  opt-level = 3
 diff --git a/src/engine.rs b/src/engine.rs
-index c96fa17..56694e9 100644
+index c96fa17..6a65434 100644
 --- a/src/engine.rs
 +++ b/src/engine.rs
 @@ -68,6 +68,7 @@ const KV_CAP0: usize = 64;
@@ -957,7 +957,7 @@ index c96fa17..56694e9 100644
  
      // ======================================================================== batched prefill
      fn gemm(&self, e: &Enc, cls: u32, segs: &[GSeg], t: usize) {
-+        if t == 1 && std::env::var("INK_MV_G1").is_ok() && segs.iter().all(|g| g.in2 == 0 && g.wsrc == 0) {
++        if t == 1 && (std::env::var("INK_MV_G1").is_ok() || !self.hgemm) && segs.iter().all(|g| g.in2 == 0 && g.wsrc == 0) {
 +            let ss: Vec<Seg> = segs.iter().map(|g| Seg {
 +                w_lo: g.w_lo, w_hi: g.w_hi, row_bytes: g.row_bytes, wtype: g.wtype,
 +                nrows: g.nrows, k: g.k, in_off: g.in_off, in2_off: -1, norm_off: -1, ss_off: -1, ss_n: 0,

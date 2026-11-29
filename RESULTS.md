@@ -22,9 +22,14 @@ Verified at **65,516 tokens**: coherent greedy continuation:
 ```
 
 The same 16 greedy tokens were produced by the independent q1 and prefill
-attention paths. Default throughput: **8.38 t/s**; explicit warm/q1 settings
-read 11.39 t/s. This is the correct M1 result; the B1 `Kv256kPool` path remains
-experimental and incorrect past the loaded prefix.
+attention paths. Controlled 5×24-token benchmark, same host and prompt:
+default **11.73–11.97 t/s** (median **11.85**); explicit flags **11.86–12.17**
+(median **12.05**).
+
+The earlier 8.38 vs 11.39 gap was the matvec default: `INK_MV_G1` is tested for
+presence, so `INK_MV_G1=0` actually enables the G1 path. M1 now enables G1 by
+default when `hgemm == false`. This is the correct M1 result; the B1
+`Kv256kPool` path remains experimental and incorrect past the loaded prefix.
 
 # RESULTS — Apple M1 Pro, 16 GB (and M5 Max history)
 
