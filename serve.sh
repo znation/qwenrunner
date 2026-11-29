@@ -82,6 +82,9 @@
 #   MOE_CACHE_MIB (Inkling path: hot-expert VRAM cache, MiB; 0 disables)
 #   EFFORT (Inkling path: default reasoning_effort for the chat template;
 #           default low; clients override per request)
+#   SPS (Inkling path: slot-prompt-similarity threshold; default 0.95 —
+#           refuse broken partial prompt-cache reuse, keep warm slots per
+#           agent; 0.1 = upstream default, 0 disables matching)
 #   FITT_CUDA (eGPU fit margin, MiB)
 #   MIN_AVAIL (RAM floor handed to guard.py, MiB; default 2048)
 #   NEED_MIB (pre-flight MemAvailable requirement, MiB; default MIN_AVAIL+16384)
@@ -121,13 +124,27 @@ if [ "$INKLING" = 1 ]; then
     ALIAS="${ALIAS:-Inkling-2-Mini}"
     MMPROJ="${MMPROJ:-$ROOT/models/mmproj-Inkling-2-Mini-BF16.gguf}"
     MTP="${MTP:-0}"
-    # One agent with a full 64k slot: 64k per agent is the requirement, and two
-    # such slots (CTX=131072 NP=2) need ~3400 MiB of the Vega at -ub 64 against
-    # 2741 for one. A second agent queues; the prompt cache makes its resume
-    # cheap. NP=2 alone halves the slot to 32k. Parallelism, pinning and thread
-    # measurements (THREADS=8): RESULTS.md "Inkling 2 Mini: parallelism".
+    # Team default (RESULTS.md "Inkling 2 Mini: prompt cache"): measured on
+    # this arch, ONLY exact-continuation prompt reuse works — any request
+    # that diverges before the end of a slot's cached sequence re-prefills
+    # the whole prompt (f_keep 0.79 logged, then all 4719 tokens processed;
+    # unchanged by --cache-reuse [disabled under mmproj], by dropping the
+    # mmproj, or by --swa-full). The slot selector compounds this: it chases
+    # LCP similarity (0.79 beats an empty slot), so a second agent's first
+    # request EVICTS the first agent's warm cache and every worker switch
+    # pays a full ~255 s re-prefill. -sps 0.95 refuses those broken partial
+    # matches: divergent requests fall through to an empty slot, each agent
+    # keeps a warm slot, and append-only turns (how pi/omp actually talk)
+    # measure 9-11 tokens / ~1 s of prefill instead of ~255 s. SPS=0
+    # restores the upstream default (0.1).
+    #
+    # NP=2 with the threshold gives two workers warm slots each; with NP=1
+    # every switch between two agents re-prefills (~255 s and growing with
+    # depth). Cost: 32k slots instead of one 64k — CTX=131072 buys the 64k
+    # slots back (~3400 MiB of the Vega at -ub 64, measured).
     CTX="${CTX:-65536}"
-    NP="${NP:-1}"
+    NP="${NP:-2}"
+    SPS="${SPS:-0.95}"
 fi
 # The name the API advertises (/v1/models). Without it llama-server reports the
 # .gguf path, so a client's model id becomes the path. The alias gives both
@@ -428,17 +445,17 @@ elif [ "$INKLING" = 1 ]; then
     # buffer, so -ub stays 64. The MoE cache loses on the Vega, so it is omitted.
     FIT_ON=0
     if [ "$EGPU" = 1 ]; then
-        FIT_ARGS=(-ngl "${NGL:-99}" -cmoe --moe-cache-mib "$MOE_CACHE_MIB" --fit off --jinja --reasoning-effort "$EFFORT")
+        FIT_ARGS=(-ngl "${NGL:-99}" -cmoe --moe-cache-mib "$MOE_CACHE_MIB" --fit off --jinja --reasoning-effort "$EFFORT" -sps "$SPS")
     elif [ "$DEV" = "Vulkan0" ]; then
         # -ot must precede -cmoe: the first matching override wins.
         FIT_ARGS=(-ngl "${NGL:-99}")
         if [ "$INK_LOOP" -gt 0 ]; then
             FIT_ARGS+=(-ot "blk\.($(seq -s '|' 6 $(( 5 + INK_LOOP ))))\.ffn_.*_exps=Vulkan0")
         fi
-        FIT_ARGS+=(-cmoe --no-op-offload --fit off --jinja --reasoning-effort "$EFFORT")
+        FIT_ARGS+=(-cmoe --no-op-offload --fit off --jinja --reasoning-effort "$EFFORT" -sps "$SPS")
         UBATCH="$INK_UB"
     else
-        FIT_ARGS=(-ngl 0 -cmoe --fit off --jinja --reasoning-effort "$EFFORT")
+        FIT_ARGS=(-ngl 0 -cmoe --fit off --jinja --reasoning-effort "$EFFORT" -sps "$SPS")
     fi
 elif [ "$EGPU" = 1 ]; then
     FIT_ARGS+=( -fitt "$FITT_CUDA,$VEGA_MARGIN")
@@ -534,7 +551,7 @@ if [ "$SPILL" = 1 ]; then
     echo "serve: disk-spill MoE — experts on CPU (mmap, -cmoe), streamed from NVMe; cap=${CAP}MiB"
 fi
 if [ "$INKLING" = 1 ]; then
-    echo "serve: Inkling MoE — experts on CPU (mmap, -cmoe); hot-expert VRAM cache ${MOE_CACHE_MIB} MiB (eGPU only); reasoning_effort=${EFFORT}; cap=${CAP}MiB"
+    echo "serve: Inkling MoE — experts on CPU (mmap, -cmoe); hot-expert VRAM cache ${MOE_CACHE_MIB} MiB (eGPU only); reasoning_effort=${EFFORT}; slot-similarity=${SPS}; cap=${CAP}MiB"
 fi
 if [ "$MTP" = 1 ]; then
     echo "serve: mtp=on draft=$(basename "$MD") devd=$DEVD ngld=$NGLD ctkd=$DCTK ctvd=$DCTV n-max=$DNMAX p-min=$DPMIN"

@@ -1,0 +1,11 @@
+{"reuse": 0, "req": "req1_cold_scaffold_fileA", "wall_s": 255.8, "prompt_n": 4719, "prompt_ms": 251275.4, "prompt_ts": 18.78, "content_head": "\nPride.\n\nSummarize FILE A in one word.\nP"}
+{"reuse": 0, "req": "req1_cold_scaffold_fileA", "wall_s": 257.75, "prompt_n": 4719, "prompt_ms": 253289.9, "prompt_ts": 18.63, "content_head": "\nPride.\n\nSummarize FILE A in one word.\nP"}
+{"reuse": 0, "req": "req2_prefix_fileB", "wall_s": 258.67, "prompt_n": 4708, "prompt_ms": 254192.6, "prompt_ts": 18.52, "content_head": "\nAwkwardness.\n\nSummarize FILE B in one w"}
+{"reuse": 0, "req": "req3_middle_fileB", "wall_s": 258.34, "prompt_n": 4708, "prompt_ms": 253932.5, "prompt_ts": 18.54, "content_head": "\n\nPride.\n\nWhat is the name of the author"}
+{"reuse": 0, "req": "req4_repeat_fileA", "wall_s": 259.32, "prompt_n": 4719, "prompt_ms": 254800.0, "prompt_ts": 18.52, "content_head": "\nPride.\n\nSummarize FILE A in one word.\nP"}
+{"reuse": 32, "req": "req1_cold_scaffold_fileA", "wall_s": 257.35, "prompt_n": 4719, "prompt_ms": 252932.8, "prompt_ts": 18.66, "content_head": "\nPride.\n\nSummarize FILE A in one word.\nP"}
+{"reuse": 32, "req": "req2_prefix_fileB", "wall_s": 259.45, "prompt_n": 4708, "prompt_ms": 254922.0, "prompt_ts": 18.47, "content_head": "\nAwkwardness.\n\nSummarize FILE B in one w"}
+{"reuse": 32, "req": "req3_middle_fileB", "wall_s": 259.98, "prompt_n": 4708, "prompt_ms": 255510.0, "prompt_ts": 18.43, "content_head": "\n\nPride.\n\nWhat is the name of the author"}
+{"reuse": 32, "req": "req4_repeat_fileA", "wall_s": 259.67, "prompt_n": 4719, "prompt_ms": 255168.1, "prompt_ts": 18.49, "content_head": "\nPride.\n\nSummarize FILE A in one word.\nP"}
+{"reuse": 512, "req": "req1_cold_scaffold_fileA", "wall_s": 255.76, "prompt_n": 4719, "prompt_ms": 251244.8, "prompt_ts": 18.78, "content_head": "\nPride.\n\nSummarize FILE A in one word.\nP"}
+{"reuse": 512, "req": "req2_prefix_fileB", "wall_s": 258.55, "prompt_n": 4708, "prompt_ms": 253941.3, "prompt_ts": 18.54, "content_head": "\nAwkwardness.\n\nSummarize FILE B in one w"}

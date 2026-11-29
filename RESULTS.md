@@ -2233,3 +2233,65 @@ Recorded so the ideas are not lost:
   ~64k tokens — then the cartridge/paging idea starts paying on this
   box too, via llama.cpp upstream; (c) llama.cpp grows a
   pre-computed-KV or persistent-cross-session prompt-cache story.
+
+## Inkling 2 Mini: prompt cache — what reuses and what never does **[clean]**
+
+The ErisInky follow-up: can llama.cpp's prompt-cache machinery give us
+their pre-computed-KV wins (cheap file ingestion, cheap agent switches)?
+Measured on the shipped Vega path (dense weights, `-cmoe`, mmproj loaded,
+`--jinja`), one ~4.7k-token prompt family (scaffold + file + question;
+driver `scripts/bench_inkling_cache.py`, raw rows in
+`results/inkling_cache.jsonl`, probes in this narrative):
+
+| probe | shape | prompt tokens processed | wall |
+|---|---|---:|---:|
+| cold (every arm) | scaffold+fileA, first hit | 4719 | ~255 s (18.5-18.8 t/s) |
+| identical repeat, immediate | exact | **4** | **0.35 s** |
+| **append-only** (+11 tokens) | agent-traffic shape | **11** | **~1 s** |
+| diverge at 75 % (fileB vs fileA) | shared scaffold prefix | 4708 | ~255 s — full re-prefill |
+| diverge mid-context (fileB first) | shared scaffold in the MIDDLE | 4708 | ~255 s |
+| … mid-context, no mmproj + `--cache-reuse 32` | cartridge analog | 4708 | ~259 s |
+| … diverge at 75 %, `--swa-full` | full-size SWA cache | 4708 | ~280 s |
+| np2, two agents interleaved, default `-sps 0.1` | team shape | 4708-4731 every turn | ~255 s every turn |
+| np2, `-sps 0.95`, two agents interleaved | team shape | **9-11** after warm | **~1 s** |
+
+Findings:
+
+* **Exact-continuation reuse works and is dramatic**: an append-only turn
+  (how pi/omp actually talk — full history resent, growing at the tail)
+  processes 9-11 tokens instead of 4719. The ~255 s scaffold prefill is
+  paid once per fresh slot; every subsequent turn is ~1 s of prefill.
+* **Partial reuse is structurally broken on `inkling2_loop` in this
+  build.** The slot selector *finds* the shared prefix (logs
+  `f_sim_best = 0.796, f_keep = 0.790`) and then processes the whole
+  prompt anyway. Unchanged by: `--cache-reuse` (force-disabled under
+  mmproj — `cache_reuse is not supported by multimodal`), dropping the
+  mmproj, or `--swa-full`. Only f_keep ≈ 1.0 (the new prompt extends the
+  cached sequence without diverging) reuses. The `.ikv` cartridge analog
+  (mid-context KV stitching) has no working llama.cpp equivalent here;
+  that needs upstream work.
+* **The default slot selector makes it worse.** It prefers the
+  highest-LCP slot over an empty one (0.79 beats empty), so a second
+  agent's first request evicts the first agent's warm cache — and with
+  partial reuse broken, every worker switch re-prefills everything. On
+  np2 with default `-sps 0.1`, two interleaved agents re-prefilled
+  ~4.7k tokens on EVERY turn (probe: all five turns 4708-4731 tokens).
+* **The fix is one flag: `-sps 0.95`.** The selector then refuses
+  broken partial matches; divergent requests fall through to an empty
+  slot (LRU), each agent keeps a warm slot, and append-only turns hit
+  f_keep ≈ 1.0: measured 11 / 11 / 9 tokens on the three follow-up
+  turns. Trade-off: a NEW conversation sharing the scaffold pays a cold
+  prefill instead of a (broken, equally expensive) partial reuse — and
+  no longer evicts anyone's warm slot.
+* **Shipped**: `-sps 0.95` (`SPS=` env) and the team default returns to
+  **NP=2** — with the threshold, two workers keep warm slots; with NP=1
+  every switch between two agents re-prefills (~255 s, growing with
+  depth). Cost: 32k slots instead of one 64k (`CTX=131072` buys the 64k
+  slots back at ~3400 MiB of the Vega, measured earlier). This supersedes
+  the "one 64k slot" default's rationale — its "the prompt cache makes
+  the queued agent's resume cheap" assumption is false for cross-agent
+  switches on this arch.
+* Operational guidance for clients: keep conversations append-only
+  (pi/omp already do); do not interleave unrelated prompts into one
+  conversation; a fresh session's first turn pays the full scaffold
+  prefill once.
