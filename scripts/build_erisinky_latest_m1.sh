@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # build_erisinky_latest_m1.sh — znation/erisinky m1-latest at the final optimized
-# commit (single-stream decode + snapshot + pass-3 mask + duo union MoE).
+# commit (single-stream decode + snapshot + pass-3 mask + duo/quad union MoE).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${ERISINKY_DIR:-$HOME/opt/erisinky-latest}"

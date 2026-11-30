@@ -5,11 +5,12 @@
 # two slots at 64k context each.
 #
 # Why this engine: measured on this machine (RESULTS.md, "M1 Pro 16 GB").
-# llama.cpp is the only tested engine that runs Inkling 2 Mini with a 64k
-# prompt and more than one slot. LAMQ (MLX) is faster on a near-empty prompt
-# but OOMs at 8k and serves one request at a time; Splash, mlx-serve and the
-# 27B/Flash-Next arms from the M5 Max branch cannot load this model or fit
-# 16 GB.
+# llama.cpp is the only tested engine that serves Inkling 2 Mini over HTTP
+# with a 64k prompt and more than one slot. The erisinky `quad` path is faster
+# in a batch benchmark (31.8 vs 25.4 t/s aggregate at four 16k contexts) but
+# has no HTTP server. LAMQ (MLX) is faster on a near-empty prompt but OOMs at
+# 8k and serves one request at a time; Splash, mlx-serve and the 27B/Flash-Next
+# arms from the M5 Max branch cannot load this model or fit 16 GB.
 #
 # Shapes measured at 64k/slot (q8_0 KV unless noted, ubatch as shown):
 #
@@ -27,10 +28,10 @@
 # Use NP=2 when aggregate throughput matters; use NP=1 for the fastest single
 # stream. q4 KV prefills faster (2 x 64k only); FLEET=1 gives 4 x 16k.
 #
-# The only engines that beat 14.1 t/s per stream on this Mac do not satisfy
-# 64k: Strata SQ-10 reaches 19.9 t/s but its engine clamps the context to
-# 12,288 (q4 KV, one slot); erisinky reaches 24-40 t/s at 64k but produces
-# degenerate output on M1 (its kernels are validated on M5). See RESULTS.md.
+# The other fast engines do not satisfy the served shape: Strata SQ-10 reaches
+# 19.9 t/s but clamps context to 12,288 (q4 KV, one slot); erisinky m1-latest
+# is correct and does 31.8 t/s aggregate as a four-stream batch, but it is a
+# CLI, not an HTTP server. See RESULTS.md, "Quad: four lanes".
 #
 # Why the other flags:
 #   * IQ2_XXS is 7.89 GiB. Q2_K_XL is 8.50 GiB with better KLD/top-1 (Unsloth

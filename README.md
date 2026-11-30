@@ -1,9 +1,17 @@
 # qwenrunner — Inkling 2 Mini, 64k/slot on a 16 GB M1 Pro
 
 A local inference stack for **Inkling 2 Mini** on **this Mac: M1 Pro, 16 GB
-unified memory, 16-core GPU**. It runs **llama.cpp (Metal)** from a pinned
-source build with **UD-IQ2_XXS** weights, **one slot at 64k context** (or two),
-q8_0 KV.
+unified memory, 16-core GPU**.
+
+Two paths ship:
+
+* **llama.cpp (Metal)** from a pinned source build with **UD-IQ2_XXS** weights,
+  **one slot at 64k context** (or two), q8_0 KV. This is the OpenAI-compatible
+  server and the default `serve.sh`.
+* **erisinky**, the Rust + Metal engine from `znation/erisinky@m1-latest`,
+  built for this SoC. Its `quad` command decodes **four streams together**
+  with shared dense weights and a union-expert MoE inside each pair. It is the
+  fastest measured aggregate on this machine and has no HTTP server.
 
 The previous branch tuned Qwen3.8-Flash-Next / Qwen3.8-27B for an M5 Max with
 128 GB. None of that carries over: Flash-Next is 83.6 GB, the 27B builds are
@@ -25,12 +33,21 @@ Measured on this machine, one engine at a time, with the harnesses in
 | 2 × 64k, q8 KV, ub128, 4 CPU expert layers | 5.5 t/s | 11.2 t/s | 355 s (2 at once) | 1.04 s |
 | 2 × 64k, Q2_K_XL weights, q4 KV, ub128 (`QUALITY=1 KV=q4_0`) | 9.1 t/s | 18.4 t/s | 146 s (2 at once) | 0.60 s |
 | 4 × 16k, q8 KV, ub512 (`FLEET=1`) | 6.3 t/s | **25.4 t/s** | 153-243 s (4 at once) | 1.25 s |
+| **4 × 16k ctx, erisinky quad, 4 × 5.6k prompts** (no HTTP) | **7.96 t/s** | **31.8 t/s** | 118 s (4 at once) | n/a |
 
 The default is the fastest **single stream at 64k**: **14.1 t/s end to end**
 against the harness. The engine's own timing for the same 4k depth is
 **15.3 t/s**; the rest is HTTP/detokenization. Two slots raise aggregate to
 19.4 t/s but each stream drops to 9.6. `FLEET=1` reaches 25.4 t/s aggregate
 at 16k per slot.
+
+**erisinky quad is 25% ahead of the llama.cpp fleet shape**: 31.8 t/s
+aggregate at four 5.6k prompts in 16k contexts, 2.7 GiB of K/V for all four,
+118 s to prefill all four at `INK_CHUNK=512` (1024 OOMs). All four streams
+are byte-identical to the single-stream output on the same prompt. The 16k is
+the context capacity, not tested depth: four full 16k prompts need ~7.7 GiB
+of K/V and do not fit beside the 8.2 GiB of weights. It is a benchmark and
+batch path, not an HTTP server yet; `serve.sh` still runs llama.cpp.
 
 Single-stream microbenchmark at shallow depth, same model: **15.9 t/s** at
 depth 0, 14.8 at 4k, 13.1 at 8k; prefill 126 t/s at 512 tokens, 94 t/s at 8k.
@@ -90,6 +107,18 @@ Logs go to `logs/llama.8090.log`.
 Env: `MODEL NP CTX UB KV NCMOE FLEET QUALITY CACHE_RAM CTXCP PORT HOST ALIAS
 LOG_DIR THREADS LLAMA_DIR LLAMA_BIN`. `CTX` is per slot; the server's total
 context is `NP * CTX`.
+
+### 4. Fastest measured batch path (erisinky `quad`)
+
+```bash
+scripts/build_erisinky_latest_m1.sh     # znation/erisinky@m1-latest, into ~/opt/erisinky-latest
+scripts/run_quad.sh p1.txt p2.txt p3.txt p4.txt 16
+```
+
+The wrapper runs four prompts in 16k contexts with `INK_CHUNK=512` and prints
+the aggregate/per-stream rates. It writes `out1..out4.txt`; all four are
+byte-identical to the single-stream output when the prompts match. Use 512-token
+prefill chunks: 1024 OOMs at four 16k contexts.
 
 ## Why llama.cpp and these flags
 

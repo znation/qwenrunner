@@ -51,6 +51,39 @@ Skip-mask profile of the 16.2 t/s path at 64k (24 tokens): attention+combine
 ~19 ms, MoE ~18 ms, qkv ~5.5 ms, controllers ~3 ms, wo ~2.8 ms, lm_head ~2.4 ms,
 kvprep ~0.3 ms. Attention and MoE are the remaining 60% of the step.
 
+### Quad: four lanes on M1 (2026-11-29)
+
+`m1-latest@aa02513` adds `inkling quad`: four sequences decoded together, one
+model, shared dense weights. The MoE unions experts **inside each pair of
+rows** (two weight reads serve four rows). The four-row union kernel was
+built and then dropped: it was slower (20.5 vs 30.5 t/s at 1k) and not exact.
+
+All runs on the M1 above, one process at a time, `--greedy`, Q2K-Q20 8.2 GiB.
+
+| shape | aggregate | per stream | prefill | K/V, four | exact? |
+|---|---:|---:|---:|---:|---|
+| 4 × 1k, ctx 8k | **30.60 t/s** | 7.65 | 48.2 s | 1 664 MiB | all four = single |
+| 4 × 5.6k, ctx 16k | **31.84 t/s** | 7.96 | 118.3 s | 2 688 MiB | all four = single |
+| single, 5.6k, ctx 16k | 24.11 t/s | 24.11 | 29.6 s | 350 MiB | reference |
+| single, 1k | 25.18 t/s | 25.18 | 12.1 s | 240 MiB | reference |
+| duo, 2 × 1k | 29.75 t/s | 14.88 | 24.1 s | 832 MiB | both = single |
+
+Against the llama.cpp fleet shape (4 × 16k, 25.4 t/s aggregate), quad is
+**+25%**. Against duo at the same 5.6k depth (25.2 t/s), **+26%**. The 143 ms
+four-token step is the cost of reading the dense weights once for four rows
+plus two MoE expert reads; the GPU is not saturated by attention at this depth.
+
+Three limits:
+
+* **16k is context capacity, not tested depth.** Four 5.6k prompts use 2.7 GiB
+  of K/V; four full 16k prompts scale to ~7.7 GiB and do not fit beside the
+  8.2 GiB of weights (12.7 GiB Metal working set).
+* **`INK_CHUNK=512` for prefill.** 1024-token chunks OOM immediately at four
+  16k contexts (insufficient memory in the command buffer); 512 costs prefill
+  throughput (118 s for 22.6k tokens).
+* **No HTTP server.** `quad` is a CLI batch path; `serve.sh` remains
+  llama.cpp. Serving four lanes over OpenAI needs the server loop ported.
+
 ### Parallel optimization slices (2026-11-29)
 
 Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The
@@ -63,6 +96,7 @@ integrated `main` is `eb263c0`; the other branches remain separate.
 | pass 3 | `opt/t5` `fd9e8c4` | `INK_PASS3_LAYERS=12,13,14,15,16,17`: 18.85 t/s, quality loss (42/61 argmax, KL p50 0.21) | no, by design |
 | snapshot | `opt/t7` `7d3f235` | 2213 MiB snapshot; save 1.0 s, restore 0.51–0.64 s | yes |
 | batching | `m1-latest` `414724c` | `inkling duo`: union-expert MoE default, **29.4 vs 26.4 t/s** at 2×32k and **29.2 vs 26.6** at 1k; two-row attention + vectorized type-42 dual down, exact; 2×64k/48k OOM | yes |
+| quad | `m1-latest` `aa02513` | `inkling quad`: four lanes, pair-union MoE, **30.6 t/s** at 4×1k and **31.8 t/s** at 4×5.6k in 16k ctx vs 25.2 duo; 2.7 GiB K/V; prefill 512-chunk only; four-row union dropped (20.5, not exact) | yes |
 | dense | `opt/t6` `9c8afed` | vectorized Q4_K/Q6_K; no measured gain | yes |
 | DSpark | `opt/t4` `b29dad5` | loads mainline draft, verify exact, **0/18 acceptance**, 4.16 t/s | target exact, no win |
 
