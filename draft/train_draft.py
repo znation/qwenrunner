@@ -319,7 +319,8 @@ def main():
     ap.add_argument('--lr', type=float, default=3e-4)
     ap.add_argument('--chunk', type=int, default=16)
     ap.add_argument('--max-pos', type=int, default=4000, help='max positions per file used for training')
-    ap.add_argument('--start-pos', type=int, default=0, help='eval/train skip the first N positions')
+    ap.add_argument('--start-pos', type=int, default=0, help='eval/train skip the first N positions (all files)')
+    ap.add_argument('--starts', default='', help='comma list of per-file start positions (overrides --start-pos); aligned to --data order')
     ap.add_argument('--save', default=os.path.join(here, 'draft_retrained.npz'))
     ap.add_argument('--seed', type=int, default=0)
     a = ap.parse_args()
@@ -332,21 +333,23 @@ def main():
     if not a.data:
         sys.exit('no --data file')
     datas = []
-    for p in a.data:
+    _starts = [int(x) for x in a.starts.split(',')] if a.starts else None
+    for _fi, p in enumerate(a.data):
+        sp = _starts[_fi] if _starts is not None else a.start_pos
         ids, taps = read_taps(p)
         if a.eval:
-            datas.append((p, ids, taps, cache(F, taps[:min(len(ids), a.max_pos)])))
+            datas.append((p, ids, taps, cache(F, taps[:min(len(ids), a.max_pos)]), sp))
         else:
             n = min(len(ids), a.max_pos)
-            datas.append((p, ids[:n], taps[:n], cache(F, taps[:n])))
+            datas.append((p, ids[:n], taps[:n], cache(F, taps[:n]), sp))
         print(f'[draft] {os.path.basename(p)}: {len(datas[-1][1])} positions', flush=True)
 
     if a.eval:
         tot_m = tot_v = 0
         t1 = time.time()
-        for p, ids, taps, (Ks, Vs) in datas:
+        for p, ids, taps, (Ks, Vs), sp in datas:
             N = len(ids) - 8
-            for w0 in range(a.start_pos, N, a.chunk):
+            for w0 in range(sp, N, a.chunk):
                 w1 = min(w0 + a.chunk, N)
                 _, m, v = forward(P, F, w0, w1, ids, taps, Ks, Vs, greedy=True)
                 tot_m += m; tot_v += v
@@ -361,9 +364,9 @@ def main():
     it = 0
     t1 = time.time()
     while it < a.iters:
-        for p, ids, taps, (Ks, Vs) in datas:
+        for p, ids, taps, (Ks, Vs), sp in datas:
             N = len(ids) - 8
-            for w0 in range(a.start_pos, N, a.chunk):
+            for w0 in range(sp, N, a.chunk):
                 if it >= a.iters: break
                 w1 = min(w0 + a.chunk, N)
                 loss, grads = lg(P, w0, w1, ids, taps, Ks, Vs)
