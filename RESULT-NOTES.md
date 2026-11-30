@@ -178,3 +178,13 @@ The p0>0 batch==decode discrepancy (~3.3 rmse entering at layer-0 attention over
 survives all static checks - a live Metal kernel debugger (per-kernel value capture) is now the
 required instrument. The complete toolset (vdiag INK_BISECT INK_P0ZERO INK_NOANCHOR scratch/ring/
 sink probes) is committed and reproduces every step.
+
+## M8 progress 2026-11-30: tooling fixed + fp16 eliminated
+- The earlier per-visit bisect was INVALID (layer_b had no stop gate - reads were garbage). Fixed
+  with loop gating (built + committed 48836a5).
+- Valid probes at p0>0, layer 0: carried conv states MATCH; attention outputs MATCH to 0.14;
+  layer-0 residual DIFFERS (rmse 1.67, max 20.5); fp16 vs fp32 batch attention IDENTICAL
+  (k_attn_h vs k_attn_b both 1.665) - precision eliminated.
+- Next probe: the layer-0 mixed input / query values (b.inp/qp vs ar.inp/q) - the last input not
+  yet compared. The 0.14 attention delta with equal K/V+states+queries-would-imply a kernel
+  arithmetic path not yet enumerated; the likelier story is a query-input value difference.
