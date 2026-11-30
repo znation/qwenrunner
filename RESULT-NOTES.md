@@ -244,3 +244,14 @@ layer boundary so it is NOT overwritten before the attention mix reads it. Remai
 identify which layer-1 write overwrites vec id 2 (3470656), then fix the lifetime. All prior
 root causes (banks, layer-0 attn, keys, scratch, ring, precision, row-stagger, mix states)
 refuted by committed probes (fork m5max @369ae39).
+
+## M8-engine ROOT CAUSE PROVEN (2026-11-30): layer-1 overwrites its own cur residual
+The same b.vec(2) address holds [-0.0183,0.1094,-0.3285,0.1449] at k=1 (post-layer-0) but
+[-0.0236,0.1116,-0.3254,0.1362] at k=2 (post-layer-1). Layer-0 is deterministic (alloc trace:
+ip=0 mid=1 out=2 identical both k) => EXECUTING LAYER 1 OVERWRITES the block cur residual at
+vec ids 1&2, which layer-1's attention mix then consumes -> diverging layer-1+ outputs (and the
+fp16 xh0=0 zeroes the hgemm QKV feed). Causes the k>=2 FINALHIDDEN divergence (enters layer-1,
+~0.15-0.18 rmse). Fix: protect the block `cur` residual vec slot during layer 1 so the layer's
+own writes don't clobber it before the attention mix (a vec-slot lifetime bug in encode_prefill_verify,
+mirrored in decode). Exact clobbering writer (non-allocator, writes vec ids 1&2 during layer 1)
+still needs a write-tracer to name before patching the live path. All prior theories refuted.
