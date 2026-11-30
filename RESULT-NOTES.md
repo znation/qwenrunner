@@ -188,3 +188,13 @@ sink probes) is committed and reproduces every step.
 - Next probe: the layer-0 mixed input / query values (b.inp/qp vs ar.inp/q) - the last input not
   yet compared. The 0.14 attention delta with equal K/V+states+queries-would-imply a kernel
   arithmetic path not yet enumerated; the likelier story is a query-input value difference.
+
+## M8-engine ROOT CAUSE CONFIRMED by kernel-side dump (2026-11-30)
+dbg_off support added to MixJob both kernels; capture at layer 0 shows:
+  decode: NS=2, S[0] position-dependent (not the plain embedding)
+  batch : NS=5, S[0] = the constant embedding
+identically at p0=0 AND p0>0. The layer-0 swa controller-mix bank list differs between
+layer() and layer_b() - the loop-control bank seeding. At p0=0 the extra/later banks contribute
+~zero (softmax concentrates) so outputs coincide; at p0>0 they diverge (0.14 attention, 1.67
+residual, 3.3 final). FIX: align the batch's ctl-bank seeding with the decode's; validate with
+vdiag 1e-3, then check-batch + replay.
