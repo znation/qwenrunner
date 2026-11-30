@@ -62,7 +62,7 @@ integrated `main` is `eb263c0`; the other branches remain separate.
 | MoE | `opt/t1` `f972d3a` | `k_moe_down` 48.7 → 58.7 GB/s in isolation; end-to-end inside noise | yes |
 | pass 3 | `opt/t5` `fd9e8c4` | `INK_PASS3_LAYERS=12,13,14,15,16,17`: 18.85 t/s, quality loss (42/61 argmax, KL p50 0.21) | no, by design |
 | snapshot | `opt/t7` `7d3f235` | 2213 MiB snapshot; save 1.0 s, restore 0.51–0.64 s | yes |
-| batching | `opt/t3` `74dedf4` | `inkling duo`: union-expert MoE default, **27.1 vs 24.9 t/s** at 2×32k and **28.4 vs 26.1** at 1k; two-row attention exact; disjoint prompts within noise; 2×64k/48k OOM | yes |
+| batching | `opt/t3` `d4df027` | `inkling duo`: union-expert MoE default, **29.4 vs 26.4 t/s** at 2×32k and **29.2 vs 26.6** at 1k; two-row attention + vectorized type-42 dual down, exact; 2×64k/48k OOM | yes |
 | dense | `opt/t6` `9c8afed` | vectorized Q4_K/Q6_K; no measured gain | yes |
 | DSpark | `opt/t4` `b29dad5` | loads mainline draft, verify exact, **0/18 acceptance**, 4.16 t/s | target exact, no win |
 

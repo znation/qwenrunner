@@ -95,7 +95,7 @@ context is `NP * CTX`.
 
 | lever | setting | evidence |
 |---|---|---|
-| engine | **llama.cpp** pinned `4af4bb6`, M1 matvec constants | only tested engine that loads Inkling 2 Mini and holds a 64k prompt with a correct output. Strata SQ-10 is faster (19.9 t/s) but clamps to 12k context; erisinky's corrected decode path is 16.9 t/s at 64k, above llama.cpp single-stream, and its `duo` branch does 27.1 t/s aggregate at 2×32k (union-expert MoE default); 2×64k does not fit; LAMQ OOMs at 8k. See "Engine experiments" below |
+| engine | **llama.cpp** pinned `4af4bb6`, M1 matvec constants | only tested engine that loads Inkling 2 Mini and holds a 64k prompt with a correct output. Strata SQ-10 is faster (19.9 t/s) but clamps to 12k context; erisinky's corrected decode path is 16.9 t/s at 64k, above llama.cpp single-stream, and its `duo` branch does 29.4 t/s aggregate at 2×32k (union-expert MoE default); 2×64k does not fit; LAMQ OOMs at 8k. See "Engine experiments" below |
 | weights | **UD-IQ2_XXS, 7.89 GiB** | Q2_K_XL (8.50 GiB) measures the same decode at 4×16k (15.55 vs 15.87 t/s) and has better Unsloth KLD (0.0595 vs 0.0726) / top-1 (91.6% vs 90.6%). At 2×64k it starts with q8 KV but OOMs during two concurrent 4k prefills; with q4 KV + ub128 it runs at 18.4 t/s aggregate (5% below IQ2) and prefills 12% faster. IQ1_S saves only 0.25 GiB |
 | slots × context | **1 × 65536** | per-stream default: 14.1 t/s. Two slots at 64k need ub64 and decode 9.6 t/s each (19.4 aggregate); 1×64k with ub128 is the fastest correct single stream. 4×64k does not fit |
 | ubatch | **128** (1 slot) | 1×64k q8 fits ub128. Two slots at 64k need ub64 for the graph compute buffer; q4 KV halves the cache and allows ub128 there |
@@ -128,14 +128,14 @@ because of context or correctness.
 |---|---:|---|---|
 | **llama.cpp IQ2_XXS (default)** | **14.1 t/s** | 64k | correct, ships |
 | Strata 0.1.67, native SQ-10, DSpark | **19.9 t/s** | **12,288 max** | engine auto-clamps 64k to 12,288 with q4 KV and one slot (3,776 with int8/two slots); SQ-10 weights are 9.75 GiB and 64k KV is 2.8 GiB, over the 11.84 GiB working set. Its GGUF path allocates a 15 GiB arena for IQ2 and OOMs |
-| erisinky (Rust + Metal, forked) | **16.9 t/s at 64k** | 64k | correct after the 2026-11-29 decode-step fix (ring K/V write modulo, batched controllers, G1 controller matvec), attention split fix, snapshot restore (0.51 s), and optional pass-3 mask; 27.5 t/s short, 23.6 at 5.6k. `duo` branch: 27.1 aggregate at 2×32k, union-expert MoE default; 2×64k OOMs |
+| erisinky (Rust + Metal, forked) | **16.9 t/s at 64k** | 64k | correct after the 2026-11-29 decode-step fix (ring K/V write modulo, batched controllers, G1 controller matvec), attention split fix, snapshot restore (0.51 s), and optional pass-3 mask; 27.5 t/s short, 23.6 at 5.6k. `duo` branch: 29.4 aggregate at 2×32k, union-expert MoE default; 2×64k OOMs |
 | LAMQ 8.9 GB + DSpark | 16.1 t/s short, 2.4 at 4k | OOM at 8k | one request at a time, no long prompt |
 
 Strata is the fastest correct engine on this Mac but cannot hold the required
 context. erisinky is now correct and faster single-stream at 64k (16.9 t/s).
 **15 t/s at 64k is now cleared** (16.9 t/s; 18.85 with the pass-3 mask).
 The next ceiling is attention+MoE; 20+ t/s needs batching, speculation, or the
-quality tradeoff. `duo` reaches 27.1 aggregate at 2×32k with union-expert MoE; 2×64k does not fit.
+quality tradeoff. `duo` reaches 29.4 aggregate at 2×32k with union-expert MoE; 2×64k does not fit.
 
 ## Clients
 
