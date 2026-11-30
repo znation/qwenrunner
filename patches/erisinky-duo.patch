@@ -202,7 +202,7 @@ index 3b20698..d342d14 100644
  [profile.release]
  opt-level = 3
 diff --git a/README.md b/README.md
-index 18a54f6..26e980b 100644
+index 18a54f6..9b24f7c 100644
 --- a/README.md
 +++ b/README.md
 @@ -27,6 +27,7 @@ cargo build --release
@@ -213,16 +213,20 @@ index 18a54f6..26e980b 100644
  ```
  Options: `--effort none|minimal|low|medium|high|xhigh`, `--temp/--top-p/--top-k/--seed`, `--system`, `-c CTX`,
  `--hide-thinking`, `--raw`, `--kv-disk` (half of the exact K/V cache in memory, the rest streamed from SSD: slower
-@@ -191,13 +192,18 @@ floor at the measured ~290 GB/s is ~11 ms/token. The engine runs at ~15.9 ms; ll
+@@ -191,13 +192,22 @@ floor at the measured ~290 GB/s is ~11 ms/token. The engine runs at ~15.9 ms; ll
    after about 20 tokens and stays coherent. This model reacts to cache precision more than the usual 8-bit-cache experience
    suggests: the same check run token by token flips one prediction inside the prompt (KL 2.9), and in simulation
    (`INK_KVQ=kbits,vbits inkling check`, which rounds the fp16 cache in place) even 12 bits per value flip two of 61.
 -- Multi-sequence batching would roughly double aggregate decode throughput at ~16 concurrent streams (not implemented:
 -  this engine targets single-stream latency).
 +- Two sequences can be decoded together (`inkling duo`): one model, one weight read per dense projection, two-row
-+  decode attention (`k_attn_q1_2`), and per-sequence K/V, conv state and routing. Default MoE stays per row; the optional
-+  union-expert path (`INK_DUO_UNION=1`) is exact but slower on this M1 (21.8 vs 27.0 t/s at 1k, 23.6 vs 28.8 at 32k),
-+  so it is not the default. `INK_DUO_ATTN1=1` selects the old per-row attention; two-row attention is exact and neutral
++  decode attention (`k_attn_q1_2`), and per-sequence K/V, conv state and routing. The MoE is the union-expert path by
++  default: the union list is built once per layer, and the dual-row gate/up kernel reads each shared expert's weights
++  once for both rows with vectorized float4 activation loads (same f32 summation order). Measured in one session:
++  **28.4 vs 26.1 t/s at 1k** and **27.1 vs 24.9 at 2x32k** for the same prompt, byte-identical streams. The duo benchmark
++  uses the same prompt twice, so its rows share all 8 experts; with unrelated prompts the shared count is ~1 and the paths
++  are within noise (25.8 vs 26.0 t/s at 1k). `INK_DUO_PER_ROW=1` selects the old per-row MoE.
++  `INK_DUO_ATTN1=1` selects the old per-row attention; two-row attention is exact and neutral
 +  at 1k/32k. Measured: 5.6k 25.2 t/s aggregate, 2 x 32k 28.3 t/s, byte-identical streams. The exact fp16 cache caps it
 +  at 2 x 32k on 16 GB: 2 x 64k/48k needs more cache than fits and the GPU fails the command buffer with
 +  `Insufficient Memory`.
@@ -236,7 +240,7 @@ index 18a54f6..26e980b 100644
  src/engine.rs         weight binding, GPU memory layout, per-token decode schedule and batched prefill schedule
  src/kernels.metal     decode kernels
 diff --git a/src/engine.rs b/src/engine.rs
-index c96fa17..9c3235c 100644
+index c96fa17..d6782c6 100644
 --- a/src/engine.rs
 +++ b/src/engine.rs
 @@ -68,6 +68,7 @@ const KV_CAP0: usize = 64;
@@ -1067,7 +1071,58 @@ index c96fa17..9c3235c 100644
                          dn_lo: ld.dn.off as u32, dn_hi: (ld.dn.off >> 32) as u32, dn_expert_bytes: ld.dn.expert_bytes as u32, dn_row_bytes: ld.dn.row_bytes,
                          dn_type: ld.dn.ty, beta: 4.0, lbeta: 25.0, cs_off: 0, convw_off: ld.ffn_post_conv, ..Default::default() };
                      e.pso(&self.gpu.pso(which));
-@@ -1541,12 +2049,30 @@ impl Engine {
+@@ -1371,6 +1879,50 @@ impl Engine {
+         best
+     }
+ 
++    /// union expert kernel in isolation: `overlap` = both rows route to the same 8 experts (one weight read serves
++    /// both rows), else 16 distinct entries. Returns GB/s over the weight bytes actually read.
++    pub fn kbench_gu2(&self, overlap: bool) -> f64 {
++        let ar = self.ar;
++        let a = self.act.borrow().contents().as_ptr() as *mut f32;
++        let mut best = 0.0f64;
++        for rep in 0..4 {
++            let cb = self.gpu.cmd();
++            let e = Enc::new(&cb);
++            self.bind(&e);
++            let mut bytes = 0usize;
++            for l in 0..N_PHYS {
++                let ld = &self.layers[l];
++                unsafe {
++                    for k in 0..TOPK {
++                        let e0 = ((l * 7 + k * 13 + rep) % 128) as f32;
++                        let e1 = if overlap { e0 } else { ((e0 as usize + 64) % 128) as f32 };
++                        *a.add(ar.sel_log as usize + k) = e0;
++                        *a.add(ar.sel_log as usize + TOPK + k) = 0.5;
++                        *a.add(ar.sel_log as usize + 16 + k) = e1;
++                        *a.add(ar.sel_log as usize + 16 + TOPK + k) = 0.5;
++                    }
++                }
++                let ua = UnionArgs { sel0: ar.sel_log, sel1: ar.sel_log + 16, u_id: ar.u_id, u_w0: ar.u_w0, u_w1: ar.u_w1, u_cnt: ar.u_cnt, pad: [0; 2] };
++                e.pso(&self.gpu.pso("k_moe_union")); e.bytes(&ua, 5); e.dispatch((1, 1, 1), 32); e.barrier();
++                let ma = Moe2Args {
++                    u_id: ar.u_id, u_w0: ar.u_w0, u_w1: ar.u_w1, u_cnt: ar.u_cnt, sel0: ar.sel_log, sel1: ar.sel_log + 16,
++                    x0: Arena::vec(1), x1: Arena::vec(1), act0: ar.act, act1: ar.act,
++                    gu_lo: ld.gu.off as u32, gu_hi: (ld.gu.off >> 32) as u32, gu_expert_bytes: ld.gu.expert_bytes as u32, gu_row_bytes: ld.gu.row_bytes, gu_type: ld.gu.ty,
++                    dn_lo: ld.dn.off as u32, dn_hi: (ld.dn.off >> 32) as u32, dn_expert_bytes: ld.dn.expert_bytes as u32, dn_row_bytes: ld.dn.row_bytes, dn_type: ld.dn.ty,
++                    out0: Arena::vec(2), out1: Arena::vec(2), res0: Arena::vec(3) as i32, res1: Arena::vec(3) as i32, cs0: 0, cs1: 0, convw_off: ld.ffn_post_conv,
++                    beta: self.situ_beta, lbeta: self.situ_lbeta, ..Default::default()
++                };
++                e.pso(&self.gpu.pso("k_moe_gu2")); e.bytes(&ma, 5); e.dispatch((FF / 4, 2 * TOPK, 1), 128); e.barrier();
++                bytes += if overlap { TOPK } else { 2 * TOPK } * ld.gu.expert_bytes as usize;
++            }
++            e.end();
++            cb.commit();
++            cb.waitUntilCompleted();
++            if rep > 0 { best = best.max(bytes as f64 / (cb.GPUEndTime() - cb.GPUStartTime()) / 1e9); }
++        }
++        best
++    }
++
+     /// dense GEMM tiling benchmark: QKV-sized Q4_K matrices of all layers, T tokens of random activations
+     pub fn kbench_gemm(&self, name: &str, bm: usize, bn: usize, t: usize) -> f64 {
+         self.ensure_batch(self.chunk);
+@@ -1541,12 +2093,30 @@ impl Engine {
      }
  
      fn bind(&self, e: &Enc) {
@@ -1101,7 +1156,7 @@ index c96fa17..9c3235c 100644
          Seg { w_lo: w.off as u32, w_hi: (w.off >> 32) as u32, row_bytes: w.row_bytes, wtype: w.ty, nrows: w.rows, k: w.k,
                in_off, in2_off: -1, norm_off: -1, ss_off: -1, ss_n: 0, out_off, ..Default::default() }
      }
-@@ -1575,7 +2101,7 @@ impl Engine {
+@@ -1575,7 +2145,7 @@ impl Engine {
      fn mix(&self, e: &Enc, cls: u32, jobs: &[MixJob]) { self.mix_t(e, cls, jobs, 1); }
      fn mix_t(&self, e: &Enc, cls: u32, jobs: &[MixJob], t: usize) {
          if self.skip.get() & (1 << cls) != 0 { return; }
@@ -1110,7 +1165,7 @@ index c96fa17..9c3235c 100644
              // independent jobs run concurrently (no barrier between them)
              for j in jobs {
                  let j = MixJob { ntok: t as u32, ..*j };
-@@ -1592,6 +2118,8 @@ impl Engine {
+@@ -1592,6 +2162,8 @@ impl Engine {
          e.dispatch((jobs.len(), t, 1), 768);
          e.barrier();
      }
@@ -1119,7 +1174,7 @@ index c96fa17..9c3235c 100644
      fn mix_job(&self, states: &[usize], q_off: i32, n_q: u32, outs: &[u32], norms: &[i32]) -> MixJob {
          let offs: Vec<u32> = states.iter().map(|&s| Arena::vec(s)).collect();
          self.mix_job_off(&offs, q_off, n_q, outs, norms, 0)
-@@ -1611,14 +2139,26 @@ impl Engine {
+@@ -1611,14 +2183,26 @@ impl Engine {
      /// with the RMSNorm fused into the last threadgroup of each controller
      fn ctrl_dec(&self, e: &Enc, jobs: &[CtrlJob]) {
          let ar = self.ar;
@@ -1154,7 +1209,7 @@ index c96fa17..9c3235c 100644
      }
  
      /// Encode one full decode step for token at `pos` (input token read from toks[pos]).
-@@ -1633,21 +2173,40 @@ impl Engine {
+@@ -1633,21 +2217,40 @@ impl Engine {
      fn encode_step_cx(&self, cx: &mut Cx, pos: usize, logits: bool, argmax: bool) {
          let e = &cx.e;
          self.bind(e);
@@ -1197,7 +1252,7 @@ index c96fa17..9c3235c 100644
              if pass > 0 { cur = prelude; blocks = prelude_blocks.clone(); }
              let msg = if pass > 0 { Some(bank) } else { None };
              let pinned: Vec<usize> = { let mut p = vec![prelude]; if pass > 0 { p.push(bank.0); p.push(bank.1); } p };
-@@ -1708,7 +2267,10 @@ impl Engine {
+@@ -1708,7 +2311,10 @@ impl Engine {
              xin = ar.cin;
          } else {
              let nn: Vec<i32> = if l.swa { vec![l.attn_norm] } else { norms.to_vec() };
@@ -1209,7 +1264,7 @@ index c96fa17..9c3235c 100644
              xin = if l.swa { [ar.inp[0]; 3] } else { [ar.inp[0], ar.inp[1], ar.inp[2]] };
          }
          // ---- fused projections (one dispatch)
-@@ -1726,8 +2288,41 @@ impl Engine {
+@@ -1726,8 +2332,41 @@ impl Engine {
              kconv_w: l.k_conv, vconv_w: l.v_conv, qclip_w: l.q_clip, relclip_w: l.rel_clip, relbias_w: l.rel_bias, tau,
              ctr: 0, gate_off: ar.gate, out_off: ar.attn_g, gstr: kcap * HD as u32, istr: HD as u32, ..Default::default()
          };
@@ -1253,7 +1308,7 @@ index c96fa17..9c3235c 100644
              // disk tier: the keys older than the hot ring come from the file (staged in chunks, each its own dispatch writing
              // its share of the split partials); the hot ring is one more dispatch and also stores this token's K/V
              let t = self.tier.as_ref().unwrap();
-@@ -1778,8 +2373,8 @@ impl Engine {
+@@ -1778,8 +2417,8 @@ impl Engine {
              self.go(e, C_ATTN, "k_attn", &aa, (nsplit, NKV, 1), 128);
          }
          let e = &cx.e;
@@ -1264,7 +1319,7 @@ index c96fa17..9c3235c 100644
              self.go(e, C_COMB, "k_attn_combine", &ca, (NH, 1, 1), 128);
          }
          // ---- output projection + post-conv (+ residual unless this layer starts a new block)
-@@ -1815,21 +2410,269 @@ impl Engine {
+@@ -1815,21 +2454,271 @@ impl Engine {
          let ma = MoeArgs {
              logits_off: ar.rlog, bias_off: l.exp_bias, sel_off: sel, x_off,
              norm_off: -1, ss_off: -1, ss_n: 0, eps: self.eps,
@@ -1489,7 +1544,7 @@ index c96fa17..9c3235c 100644
 +        // ---- experts: one union list, one weight read per distinct expert, both rows in the same tiles
 +        let mut live: Vec<usize> = blocks.clone(); live.push(mid); live.extend_from_slice(pinned);
 +        let out = va.alloc(&live);
-+        if std::env::var("INK_DUO_UNION").is_err() {
++        if std::env::var("INK_DUO_PER_ROW").is_ok() {
 +            for r in 0..2 {
 +                let a = &a[r];
 +                let ma = MoeArgs {
@@ -1516,6 +1571,8 @@ index c96fa17..9c3235c 100644
 +            cs0: cs(0) + ((2 * NKV * HD + E) * 3) as u32, cs1: cs(1) + ((2 * NKV * HD + E) * 3) as u32,
 +            convw_off: l.ffn_post_conv, beta: self.situ_beta, lbeta: self.situ_lbeta, pad: [0; 2],
 +        };
++        let ua = UnionArgs { sel0: sel_at(0), sel1: sel_at(1), u_id: ar.u_id, u_w0: ar.u_w0, u_w1: ar.u_w1, u_cnt: ar.u_cnt, pad: [0; 2] };
++        self.go(e, C_GU, "k_moe_union", &ua, (1, 1, 1), 32);
 +        self.go(e, C_GU, "k_moe_gu2", &ma, (FF / 4, 2 * TOPK, 1), 128);
 +        self.go(e, C_DOWN, "k_moe_down2", &ma, (E / 4, 1, 1), 64);
 +        self.last_out.set(out); self.last_mid.set(mid);
@@ -1536,7 +1593,7 @@ index c96fa17..9c3235c 100644
          let mut a = GemmArgs { nseg: segs.len() as u32, t: t as u32, ..Default::default() };
          let mut tiles = 0u32;
          for (i, sg) in segs.iter().enumerate() { a.seg[i] = *sg; a.seg[i].tile_start = tiles; tiles += sg.nrows.div_ceil(64); }
-@@ -1909,13 +2752,17 @@ impl Engine {
+@@ -1909,13 +2798,17 @@ impl Engine {
  
      /// Encode prefill of `t` tokens (toks[p0..p0+t]) as one batch. Optionally computes logits/argmax for the last token.
      pub fn encode_prefill(&self, cb: &CmdBuf, p0: usize, t: usize, logits: bool, argmax: bool) {
@@ -1555,7 +1612,7 @@ index c96fa17..9c3235c 100644
          self.go(&e, C_EMBED, "k_embed", &ea, (t, 1, 1), 256);
          // Last layer: nothing after the batch reads its outputs except the final token (logits) and the conv states (last 3
          // rows of the two branch outputs). It is a full-attention layer, so K/V still cover every token, but queries, attention,
-@@ -1925,29 +2772,59 @@ impl Engine {
+@@ -1925,29 +2818,59 @@ impl Engine {
          let mut va = VecAlloc { next: 1, n: B_NVEC };
          let mut blocks: Vec<usize> = Vec::new();
          let mut cur = 0usize;
@@ -1622,7 +1679,7 @@ index c96fa17..9c3235c 100644
                  self.go(&e, C_ARGMAX, "k_argmax1", &am, (nparts as usize, 1, 1), 1024);
                  self.go(&e, C_ARGMAX, "k_argmax2", &am, (1, 1, 1), 32);
              }
-@@ -1956,13 +2833,15 @@ impl Engine {
+@@ -1956,13 +2879,15 @@ impl Engine {
      }
  
      #[allow(clippy::too_many_arguments)]
@@ -1640,7 +1697,7 @@ index c96fa17..9c3235c 100644
          let tt = t as u32;
          let es = E as u32;
          let hatt = self.hgemm;      // fp16 path: k_attn_h, half q / gate, router on the fp16 FFN input
-@@ -1998,7 +2877,8 @@ impl Engine {
+@@ -1998,7 +2923,8 @@ impl Engine {
              xin = b.cin;
          } else {
              let nn: Vec<i32> = if l.swa { vec![l.attn_norm] } else { norms.to_vec() };
@@ -1650,7 +1707,7 @@ index c96fa17..9c3235c 100644
              if self.hgemm { for q in 0..nq as usize { ja.hout[q] = b.xh[q] as i32; } ja.nof32 = 0xF; }
              self.mix_t(e, C_MIXA, &[ja], t);
              xin = if l.swa { [b.inp[0]; 3] } else { [b.inp[0], b.inp[1], b.inp[2]] };
-@@ -2030,7 +2910,7 @@ impl Engine {
+@@ -2030,7 +2956,7 @@ impl Engine {
          // ---- K/V conv + cache write, Q/R prep
          // Sliding-window layers: the batch attends through a linear scratch [window history | batch keys] in the arena, and the
          // ring (exactly one window) only receives the last window of keys. Full layers address their cache directly.
@@ -1659,7 +1716,7 @@ index c96fa17..9c3235c 100644
          let scap = (EXT + b.cap + 2 * KGUARD) as u32;
          let (pk, pv, cap, kpos0) = if l.swa { (b.sk * (4 / self.kvb) as u32, b.sv * (4 / self.kvb) as u32, scap, p0 as i32 - (EXT + KGUARD) as i32) } else { (kb, vb, kcap, 0) };
          let kcopy = |n: usize, pos0: usize, to_ring: u32| {
-@@ -2058,9 +2938,9 @@ impl Engine {
+@@ -2058,9 +2984,9 @@ impl Engine {
              self.bind_kv(e, false);
          }
          if l.swa { kcopy(t.min(EXT), p0 + t - t.min(EXT), 1); }
@@ -1671,7 +1728,7 @@ index c96fa17..9c3235c 100644
          self.go(e, C_KVPREP, "k_state_upd", &su, (NKV * HD / 256, 1, 1), 256);
          // ---- attention (causal, query-tiled)
          let aa = AttnBArgs { t: tt, p0: p0 as u32, ring: 0, cap, k_base: pk, v_base: pv,
-@@ -2071,8 +2951,27 @@ impl Engine {
+@@ -2071,8 +2997,27 @@ impl Engine {
                                   gate_off: sh(b.gate, if qgh { NH * HD / 2 } else { NH * HD }), out_off: sh(b.agh, NH * HD / 2), ghalf: qgh as u32, ..aa };
              self.go(e, C_ATTN, "k_attn_h", &ah, (n.div_ceil(32), NH, 1), 256);
          }
@@ -1701,7 +1758,7 @@ index c96fa17..9c3235c 100644
          // ---- output projection + post-conv (+ residual)
          if self.hgemm {
              if !hatt { self.tohalf(e, C_WO, b.attn_g, NH * HD, b.agh, NH * HD, NH * HD, t, None); e.barrier(); }
-@@ -2087,7 +2986,7 @@ impl Engine {
+@@ -2087,7 +3032,7 @@ impl Engine {
          let cv = ConvBArgs { y_off: sh(b.wo_y, E), ldy: es, res_off: sh(vo(cur), E), out_off: sh(vo(mid), E), cs_off: cs_slot + (2 * NKV * HD * 3) as u32,
                               convw_off: l.attn_post_conv, has_res: (!block_start) as u32, pad: 0 };
          self.go(e, C_WOPOST, "k_postconv_b", &cv, (E / 256, n, 1), 256);
@@ -1710,7 +1767,7 @@ index c96fa17..9c3235c 100644
          self.go(e, C_WOPOST, "k_state_upd", &su, (E / 256, 1, 1), 256);
          if block_start { blocks.push(cur); }
          // ---- FFN input
-@@ -2112,6 +3011,22 @@ impl Engine {
+@@ -2112,6 +3057,22 @@ impl Engine {
          else { self.gemm(e, C_ROUTER, &[rs], n); }
          let ta = TopkBArgs { logits_off: b.rlog, bias_off: l.exp_bias, sel_off: b.sel, t: nn_, wscale: self.wscale, pad: [0; 3] };
          self.go(e, C_TOPK, "k_topk_b", &ta, (n, 1, 1), 32);
@@ -1733,7 +1790,7 @@ index c96fa17..9c3235c 100644
          let tile = 32usize;
          if self.hgemm {
              let ra = Route3Args { sel_off: b.sel, t: nn_, perm_off: b.perm, inv_off: b.inv, aw_off: b.aw, ind_off: b.ind, gu_y: (FF / 32) as u32,
-@@ -2175,7 +3090,7 @@ impl Engine {
+@@ -2175,7 +3136,7 @@ impl Engine {
          let cv = ConvBArgs { y_off: sh(b.ffn_y, E), ldy: es, res_off: sh(vo(mid), E), out_off: sh(vo(out), E), cs_off: cs_slot + ((2 * NKV * HD + E) * 3) as u32,
                               convw_off: l.ffn_post_conv, has_res: 1, pad: 0 };
          self.go(e, C_FFNPOST, "k_postconv_b", &cv, (E / 256, n, 1), 256);
@@ -1794,7 +1851,7 @@ index ceb08c5..20e587d 100644
          match self.kv.get(k) {
              Some(Value::U(u)) => *u,
 diff --git a/src/kernels.metal b/src/kernels.metal
-index 49c1bab..37670d9 100644
+index 49c1bab..ec1035c 100644
 --- a/src/kernels.metal
 +++ b/src/kernels.metal
 @@ -60,6 +60,7 @@ struct block_q4_K { half d; half dmin; uchar scales[12]; uchar qs[128]; };
@@ -1829,7 +1886,7 @@ index 49c1bab..37670d9 100644
  // ---------------------------------------------------------------------------------------------
  // quantized row dot products against x in threadgroup memory. NR rows, row pointers w[r].
  // all 32 lanes participate; returns per-lane partial sums in sumf[r] (caller simd_sums).
-@@ -178,6 +196,124 @@ inline void dot_q6k(device const uchar * const * w, int nb, device const float *
+@@ -178,6 +196,135 @@ inline void dot_q6k(device const uchar * const * w, int nb, device const float *
      }
  }
  
@@ -1891,6 +1948,13 @@ index 49c1bab..37670d9 100644
 +        const int sc_idx = hb * 8 + group;
 +        const int qs_idx = hb * 32 + which * 16;
 +        const uint shift = 2 * j;
++        // x is row-invariant: load it as float4 once, then use the components in element order (same f32 order as
++        // the scalar loop, so the result is bit-identical); the 2-bit weights come in 4-byte-aligned groups.
++        float4 xv0[4], xv1[4];
++        for (int i = 0; i < 4; ++i) {
++            xv0[i] = *(device const float4 *) (x0 + p + 4 * i);
++            xv1[i] = *(device const float4 *) (x1 + p + 4 * i);
++        }
 +        for (int row = 0; row < NR; ++row) {
 +            const device uchar * bp = w[row] + (ulong) blk * 84;
 +            const float d  = float(*(device const half *) (bp + 80));
@@ -1899,10 +1963,14 @@ index 49c1bab..37670d9 100644
 +            const float dl = d * (sc & 0xF), ml = dm * (sc >> 4);
 +            const device uchar * qp = bp + 16 + qs_idx;
 +            float a0 = 0.0f, a1 = 0.0f;
-+            for (int l = 0; l < 16; ++l) {
-+                const float wq = dl * ((qp[l] >> shift) & 3) - ml;
-+                a0 += wq * x0[p + l];
-+                a1 += wq * x1[p + l];
++            for (int i = 0; i < 4; ++i) {
++                const uchar4 q = *(device const uchar4 *) (qp + 4 * i);
++                const float w0 = dl * ((q.x >> shift) & 3) - ml;
++                const float w1 = dl * ((q.y >> shift) & 3) - ml;
++                const float w2 = dl * ((q.z >> shift) & 3) - ml;
++                const float w3 = dl * ((q.w >> shift) & 3) - ml;
++                a0 += w0 * xv0[i].x; a0 += w1 * xv0[i].y; a0 += w2 * xv0[i].z; a0 += w3 * xv0[i].w;
++                a1 += w0 * xv1[i].x; a1 += w1 * xv1[i].y; a1 += w2 * xv1[i].z; a1 += w3 * xv1[i].w;
 +            }
 +            s0[row] += a0; s1[row] += a1;
 +        }
@@ -1954,7 +2022,7 @@ index 49c1bab..37670d9 100644
  template <int NR>
  inline void dot_bf16(device const uchar * const * w, int K, device const float * x, ushort lane, thread float * sumf) {
      for (int i = lane * 8; i < K; i += 256) {
-@@ -196,13 +332,13 @@ inline void dot_bf16(device const uchar * const * w, int K, device const float *
+@@ -196,13 +343,13 @@ inline void dot_bf16(device const uchar * const * w, int K, device const float *
  
  struct EmbedArgs { uint emb_lo, emb_hi, row_bytes, norm_off, out0, out1, tok_index; float eps; };
  
@@ -1970,7 +2038,7 @@ index 49c1bab..37670d9 100644
      float v[9];
      float ss = 0.0f;
      for (int k = 0; k < 9; k++) {
-@@ -372,7 +508,7 @@ inline void mv_epilogue(constant Seg & S, uint row, float y, device float * A, d
+@@ -372,7 +519,7 @@ inline void mv_epilogue(constant Seg & S, uint row, float y, device float * A, d
  }
  
  // inputs are pre-normalized; x is read straight from device memory (L1/L2 cached), no staging/barriers
@@ -1979,7 +2047,7 @@ index 49c1bab..37670d9 100644
                   device float * CS [[buffer(4)]], constant MvArgs & args [[buffer(5)]], device atomic_uint * CTR [[buffer(7)]],
                   uint tg [[threadgroup_position_in_grid]], uint ntg [[threadgroups_per_grid]],
                   ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-@@ -383,13 +519,17 @@ kernel void k_mv(device const uchar * W [[buffer(0)]], device const uchar * PB [
+@@ -383,13 +530,17 @@ kernel void k_mv(device const uchar * W [[buffer(0)]], device const uchar * PB [
      const uint row0 = (tg - S.tg_start) * MV_ROWS + sg * MV_NR;
      if (row0 < S.nrows) {
      const ulong wbase = ulong(S.w_hi) << 32 | S.w_lo;
@@ -1999,7 +2067,7 @@ index 49c1bab..37670d9 100644
      else dot_bf16<MV_NR>(wp, S.K, x, lane, sumf);
      for (int rr = 0; rr < MV_NR; rr++) {
          const float y = simd_sum(sumf[rr]);
-@@ -400,6 +540,68 @@ kernel void k_mv(device const uchar * W [[buffer(0)]], device const uchar * PB [
+@@ -400,6 +551,68 @@ kernel void k_mv(device const uchar * W [[buffer(0)]], device const uchar * PB [
          topk_sg(A, PB, args.seg[0].out_off, args.bias_off, args.sel_off, args.wscale, lane);
  }
  
@@ -2068,7 +2136,7 @@ index 49c1bab..37670d9 100644
  // RMSNorm of up to 3 vectors from precomputed partial sums of squares (written by k_ctrl_apply). 1 TG per vector.
  struct NormJob { uint in_off, out_off, w_off, ss_off; };
  struct NormArgs { uint n, nparts; float eps; uint tstride; NormJob job[4]; };
-@@ -694,14 +896,226 @@ kernel void k_attn(device const uchar * PB [[buffer(1)]], device float * A [[buf
+@@ -694,14 +907,226 @@ kernel void k_attn(device const uchar * PB [[buffer(1)]], device float * A [[buf
      }
  }
  
@@ -2274,7 +2342,8 @@ index 49c1bab..37670d9 100644
 -    float M = 0.0f;  // sink logit
 +    const float sk = 0.0f;
 +    float M = sk;
-+    for (uint s = 0; s < a.nsplit; s++) M = max(M, P[s * (HD + 2)]);
+     for (uint s = 0; s < a.nsplit; s++) M = max(M, P[s * (HD + 2)]);
+-    float L = exp(-M), o = 0;
 +    float L = exp(sk - M), o = 0;
 +    for (uint s = 0; s < a.nsplit; s++) {
 +        const float w = exp(P[s * (HD + 2)] - M);
@@ -2292,13 +2361,12 @@ index 49c1bab..37670d9 100644
 +    device const float * P = A + a.part_off + h * a.nsplit * (HD + 2);
 +    const float sk = 0.0f;
 +    float M = sk;
-     for (uint s = 0; s < a.nsplit; s++) M = max(M, P[s * (HD + 2)]);
--    float L = exp(-M), o = 0;
++    for (uint s = 0; s < a.nsplit; s++) M = max(M, P[s * (HD + 2)]);
 +    float L = exp(sk - M), o = 0;
      for (uint s = 0; s < a.nsplit; s++) {
          const float w = exp(P[s * (HD + 2)] - M);
          L += w * P[s * (HD + 2) + 1];
-@@ -718,15 +1132,35 @@ kernel void k_attn_combine(device float * A [[buffer(2)]], constant CombineArgs
+@@ -718,15 +1143,36 @@ kernel void k_attn_combine(device float * A [[buffer(2)]], constant CombineArgs
  struct MoeArgs {
      uint logits_off, bias_off, sel_off, x_off;
      int  norm_off, ss_off, ss_n; float eps;
@@ -2317,6 +2385,7 @@ index 49c1bab..37670d9 100644
 +struct UnionArgs { uint sel0, sel1, u_id, u_w0, u_w1, u_cnt, pad0, pad1; };
 +kernel void k_moe_union(device float * A [[buffer(2)]], constant UnionArgs & a [[buffer(5)]], ushort tid [[thread_index_in_threadgroup]]) {
 +    if (tid != 0) return;
++    for (int j = 0; j < 2 * TOPK; j++) { A[a.u_id + j] = 0; A[a.u_w0 + j] = 0; A[a.u_w1 + j] = 0; }
 +    uint n = 0;
 +    for (int r = 0; r < 2; r++) {
 +        const uint sel = r == 0 ? a.sel0 : a.sel1;
@@ -2335,7 +2404,7 @@ index 49c1bab..37670d9 100644
  kernel void k_topk(device const uchar * PB [[buffer(1)]], device float * A [[buffer(2)]], constant MoeArgs & a [[buffer(5)]],
                     ushort lane [[thread_index_in_simdgroup]]) {
      device const float * lg = A + a.logits_off;
-@@ -750,17 +1184,21 @@ kernel void k_topk(device const uchar * PB [[buffer(1)]], device float * A [[buf
+@@ -750,17 +1196,21 @@ kernel void k_topk(device const uchar * PB [[buffer(1)]], device float * A [[buf
      }
  }
  
@@ -2360,7 +2429,7 @@ index 49c1bab..37670d9 100644
      const float gt = simd_sum(sumf[0]), up = simd_sum(sumf[1]);
      if (lane == 0) {
          const float act = a.beta * tanh(gt / a.beta) * sigm(gt) * (a.lbeta > 0 ? a.lbeta * tanh(up / a.lbeta) : up);
-@@ -768,6 +1206,72 @@ kernel void k_moe_gu(device const uchar * W [[buffer(0)]], device const uchar *
+@@ -768,6 +1218,57 @@ kernel void k_moe_gu(device const uchar * W [[buffer(0)]], device const uchar *
      }
  }
  
@@ -2379,25 +2448,10 @@ index 49c1bab..37670d9 100644
 +                      constant Moe2Args & a [[buffer(5)]],
 +                      uint2 tgp [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
 +                      ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-+    threadgroup float tw0, tw1; threadgroup int te;
-+    const uint slot = tgp.y, kslot = slot & (TOPK - 1);
-+    if (tid == 0) {
-+        if (slot < TOPK) {
-+            const int e0 = (int) A[a.sel0 + kslot];
-+            float w1 = 0.0f;
-+            for (int j = 0; j < TOPK; j++) if ((int) A[a.sel1 + j] == e0) { w1 = A[a.sel1 + TOPK + j]; break; }
-+            te = e0; tw0 = A[a.sel0 + TOPK + kslot]; tw1 = w1;
-+        } else {
-+            const int e1 = (int) A[a.sel1 + kslot];
-+            int skip = 0;
-+            for (int j = 0; j < TOPK; j++) if ((int) A[a.sel0 + j] == e1) { skip = 1; break; }
-+            te = e1; tw0 = 0.0f; tw1 = skip ? 0.0f : A[a.sel1 + TOPK + kslot];
-+        }
-+    }
-+    threadgroup_barrier(mem_flags::mem_threadgroup);
-+    const float w0 = tw0, w1 = tw1;
++    const uint slot = tgp.y;
++    const float w0 = A[a.u_w0 + slot], w1 = A[a.u_w1 + slot];
 +    if (w0 == 0.0f && w1 == 0.0f) return;
-+    const int e = te;
++    const int e = (int) A[a.u_id + slot];
 +    const uint i = tgp.x * GU_NSG + sg;
 +    if (i >= FF) return;
 +    const ulong base = (ulong(a.gu_hi) << 32 | a.gu_lo) + (ulong) e * a.gu_expert_bytes;
@@ -2433,7 +2487,7 @@ index 49c1bab..37670d9 100644
  // down projection for all TOPK experts at once + weighted sum + post-conv + residual. Q8_0 or Q5_0 rows (K = FF).
  // lane handles (expert, block) items f = lane + 32*s (TOPK*36 = 288 = 9*32); packed (unaligned) loads.
  #define DN_NSG 2
-@@ -778,7 +1282,19 @@ inline void down_rows(device const uchar * eb, uint row0, uint row_bytes, uint t
+@@ -778,7 +1279,19 @@ inline void down_rows(device const uchar * eb, uint row0, uint row_bytes, uint t
      for (int rr = 0; rr < NR; rr++) {
          device const uchar * rowp = eb + (ulong) (row0 + rr) * row_bytes;
          float sum = 0;
@@ -2454,7 +2508,7 @@ index 49c1bab..37670d9 100644
              device const block_q8_0 * bq = (device const block_q8_0 *) rowp + b;
              device const packed_char4 * q = (device const packed_char4 *) bq->qs;
              for (int i = 0; i < 8; i++) sum += dot(xv[i], float4(char4(q[i])));
-@@ -800,7 +1316,104 @@ inline void down_rows(device const uchar * eb, uint row0, uint row_bytes, uint t
+@@ -800,7 +1313,86 @@ inline void down_rows(device const uchar * eb, uint row0, uint row_bytes, uint t
      }
  }
  
@@ -2490,32 +2544,14 @@ index 49c1bab..37670d9 100644
 +                        device float * CS [[buffer(4)]], constant Moe2Args & a [[buffer(5)]],
 +                        uint tg [[threadgroup_position_in_grid]], ushort tid [[thread_index_in_threadgroup]],
 +                        ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
-+    threadgroup float tw0[2 * TOPK], tw1[2 * TOPK]; threadgroup int te[2 * TOPK];
-+    if (tid == 0) {
-+        for (int slot = 0; slot < 2 * TOPK; slot++) {
-+            const uint kslot = slot & (TOPK - 1);
-+            if (slot < TOPK) {
-+                const int e0 = (int) A[a.sel0 + kslot];
-+                float w1 = 0.0f;
-+                for (int j = 0; j < TOPK; j++) if ((int) A[a.sel1 + j] == e0) { w1 = A[a.sel1 + TOPK + j]; break; }
-+                te[slot] = e0; tw0[slot] = A[a.sel0 + TOPK + kslot]; tw1[slot] = w1;
-+            } else {
-+                const int e1 = (int) A[a.sel1 + kslot];
-+                int skip = 0;
-+                for (int j = 0; j < TOPK; j++) if ((int) A[a.sel0 + j] == e1) { skip = 1; break; }
-+                te[slot] = e1; tw0[slot] = 0.0f; tw1[slot] = skip ? 0.0f : A[a.sel1 + TOPK + kslot];
-+            }
-+        }
-+    }
-+    threadgroup_barrier(mem_flags::mem_threadgroup);
 +    const uint row0 = (tg * DN_NSG + sg) * DN_NR;
 +    const ulong base = ulong(a.dn_hi) << 32 | a.dn_lo;
 +    float acc0[DN_NR] = {0, 0}, acc1[DN_NR] = {0, 0};
 +    for (int s = 0; s < 18; s++) {
 +        const int f = lane + 32 * s, slot = f / 36, b = f % 36;
-+        const float w0 = tw0[slot], w1 = tw1[slot];
++        const float w0 = A[a.u_w0 + slot], w1 = A[a.u_w1 + slot];
 +        if (w0 == 0.0f && w1 == 0.0f) continue;
-+        const int e = te[slot];
++        const int e = (int) A[a.u_id + slot];
 +        device const uchar * eb = wptr(W, W2, base + (ulong) e * a.dn_expert_bytes);
 +        if (w0 != 0.0f && w1 != 0.0f) {
 +            device const float4 * x40 = (device const float4 *) (A + a.act0 + slot * FF + b * 32);
@@ -2560,7 +2596,7 @@ index 49c1bab..37670d9 100644
                         device float * CS [[buffer(4)]], constant MoeArgs & a [[buffer(5)]],
                         uint tg [[threadgroup_position_in_grid]], ushort sg [[simdgroup_index_in_threadgroup]], ushort lane [[thread_index_in_simdgroup]]) {
      const uint row0 = (tg * DN_NSG + sg) * DN_NR;
-@@ -812,7 +1425,7 @@ kernel void k_moe_down(device const uchar * W [[buffer(0)]], device const uchar
+@@ -812,7 +1404,7 @@ kernel void k_moe_down(device const uchar * W [[buffer(0)]], device const uchar
          float4 xv[8];
          for (int i = 0; i < 8; i++) xv[i] = x4[i];
          const int e = (int) A[a.sel_off + k];
@@ -2569,7 +2605,7 @@ index 49c1bab..37670d9 100644
      }
      for (int rr = 0; rr < DN_NR; rr++) {
          const float y = simd_sum(acc[rr]);
-@@ -861,3 +1474,16 @@ kernel void k_argmax2(device float * A [[buffer(2)]], constant ArgmaxArgs & a [[
+@@ -861,3 +1453,16 @@ kernel void k_argmax2(device float * A [[buffer(2)]], constant ArgmaxArgs & a [[
      int c = best == m ? idx : 0x7fffffff; c = simd_min(c);
      if (lane == 0) toks[a.out_index] = c;
  }
@@ -2587,7 +2623,7 @@ index 49c1bab..37670d9 100644
 +    if (lane == 0) A[a.out_off] = acc[0];
 +}
 diff --git a/src/main.rs b/src/main.rs
-index 4e90d93..700a2e2 100644
+index 4e90d93..a5f7dd4 100644
 --- a/src/main.rs
 +++ b/src/main.rs
 @@ -1,4 +1,5 @@
@@ -2670,7 +2706,7 @@ index 4e90d93..700a2e2 100644
          let lg: Vec<f32> = eng.logits().iter().map(|&x| softcap(x, eng.softcap)).collect();
          for x in eng.logits() { bits_hash = (bits_hash ^ x.to_bits() as u64).wrapping_mul(0x100000001b3); }
          if pos < first_ref { continue; }
-@@ -294,6 +321,110 @@ fn debug(o: &Opts) {
+@@ -294,6 +321,111 @@ fn debug(o: &Opts) {
      stats("l_out", &eng.arena(engine::Arena::vec(eng.last_out.get()), engine::E));
  }
  
@@ -2678,6 +2714,7 @@ index 4e90d93..700a2e2 100644
 +/// K/V, conv state and attention. Reports aggregate and per-stream throughput.
 +fn duo(o: &Opts) {
 +    let eng = Engine::load_seq(&o.model, o.ctx, false, 2);
++    if let Ok(v) = std::env::var("INK_SKIP") { eng.skip.set(v.parse().unwrap()); }
 +    let tk = Tokenizer::load(&eng.g);
 +    let text = [if o.raw { o.prompt.clone() } else { first_turn(o, &o.prompt) },
 +                if o.raw { o.prompt2.clone() } else { first_turn(o, &o.prompt2) }];
@@ -2781,7 +2818,7 @@ index 4e90d93..700a2e2 100644
  fn prof(o: &Opts) {
      let eng = Engine::load(&o.model, o.ctx);
      eng.reserve(o.ctx, false); eng.ensure_batch(eng.chunk);      // dev tool: everything pre-allocated
-@@ -302,11 +433,19 @@ fn prof(o: &Opts) {
+@@ -302,11 +434,19 @@ fn prof(o: &Opts) {
      let toks: Vec<u32> = (0..o.ctx.min(4096)).map(|i| if vary { ((i as u64 * 2654435761u64) % 150000) as u32 + 1000 } else { 1000 }).collect();
      eng.set_tokens(0, &toks);
      let pos = o.n.min(o.ctx - 64);   // profile at this context position
@@ -2803,7 +2840,7 @@ index 4e90d93..700a2e2 100644
          ts.sort_by(|a, b| a.partial_cmp(b).unwrap());
          ts[reps / 2] * 1e3
      };
-@@ -416,8 +555,17 @@ fn vcost(o: &Opts) {
+@@ -416,8 +556,17 @@ fn vcost(o: &Opts) {
  fn main() {
      let (cmd, o) = parse();
      match cmd.as_str() {
@@ -2821,6 +2858,18 @@ index 4e90d93..700a2e2 100644
          "prof" => prof(&o),
          "routes" => routes(&o),
          "vcost" => vcost(&o),
+@@ -427,6 +576,11 @@ fn main() {
+ 
+             println!("k_moe_gu   (prod): {:6.1} GB/s", eng.kbench_moe("k_moe_gu", (engine::FF / 4, 8), 128));
+             println!("k_moe_down (prod): {:6.1} GB/s", eng.kbench_moe("k_moe_down", (engine::E / 4, 1), 64));
++            let l0 = &eng.layers[0];
++            println!("layer0 gu: type {} expert_bytes {} row_bytes {} | dn: type {} expert_bytes {} row_bytes {}",
++                     l0.gu.ty, l0.gu.expert_bytes, l0.gu.row_bytes, l0.dn.ty, l0.dn.expert_bytes, l0.dn.row_bytes);
++            println!("k_moe_gu2  overlap: {:6.1} GB/s, disjoint: {:6.1} GB/s", eng.kbench_gu2(true), eng.kbench_gu2(false));
++            println!("k_moe_gu2  overlap: {:6.1} GB/s, disjoint: {:6.1} GB/s", eng.kbench_gu2(true), eng.kbench_gu2(false));
+         }
+         "kgemm" => {
+             let eng = Engine::load(&o.model, 4096);
 diff --git a/src/metal.rs b/src/metal.rs
 index 80d1314..55c70d8 100644
 --- a/src/metal.rs
