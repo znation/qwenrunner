@@ -90,6 +90,11 @@ curl -L --retry 5 -O \
 # optional higher-quality quant for QUALITY=1 (9.14 GB):
 curl -L --retry 5 -O \
   https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-UD-Q2_K_XL.gguf
+# erisinky quad uses the 8.2 GB mixed Q2_K/Q2_0 build; make it once (needs the
+# llama.cpp quantizer from step 1):
+curl -L --retry 5 -O \
+  https://huggingface.co/unsloth/Inkling-2-Mini-GGUF/resolve/main/Inkling-2-Mini-Q4_K_M.gguf
+scripts/quantize_inkling_m1.sh
 ```
 
 ### 3. Serve
