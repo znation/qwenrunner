@@ -126,3 +126,11 @@ ECONOMICS: the decode-family verify (per-depth batched steps across lanes) is ex
   layer, safe net = vdiag 1e-3 + check-batch + replay). Remaining suspect class: the batch
   attention's existing-key processing (k_attn_b/h vs k_attn over prior keys) or its sink/rel
   handling. Next instrument if pursued: per-physical-layer hidden diff via the arena.
+
+## M8-engine: per-visit bisection instrumented but needs per-layer sync (2026-11-30)
+INK_DUMPHID hooks added in layer()/layer_b() (per-visit residual dumps). They read zeros because the
+command buffers are lazy - the CPU view is unexecuted until waitUntilCompleted. To use the bisection:
+split encode_step_cx/encode_prefill_cx to commit+wait after EVERY layer when INK_DUMPHID is set
+(env-gated; zero cost otherwise). Then diff the first 48 (d) vs first 48 (b) visits, find the first
+diverging visit, and read that layer's kernel/state. This is the sole remaining step to name the
+exact line of the p0>0 batch==decode numerics divergence.
