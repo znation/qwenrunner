@@ -143,6 +143,35 @@ overwrite its K/V; the same 5.6k prefill then runs in ~29.5 s.
 Run it with `scripts/serve_quad.sh`, or `ENGINE=erisinky ./serve.sh`. `serve.sh`
 without `ENGINE=erisinky` remains the 64k llama.cpp server.
 
+### MoE prefill: what the M1 ceiling is (2026-11-30)
+
+At the server's 512-token prefill chunk, the MoE kernels are 63% of prefill:
+`moe_gu` 1.02 s, `moe_down` 0.52 s, total chunk 2.46 s. The production path is
+`k_moe_gemm_t`: a MetalPerformancePrimitives tensor op with a 64-row x
+32-token tile and four simdgroups (the M1 layout check disables `hgemm`, not
+the tensor op itself). It sustains **~2.0-2.1 TFLOP/s**; at chunk 512 every
+expert has ~32 assignments, so that is one full tile per expert.
+
+Tested and rejected, each against the 245.8 tok/s single-stream prefill
+baseline:
+
+| change | result |
+|---|---|
+| 128-row tensor tile, 8 simdgroups | 233.0 tok/s |
+| same 64x32 tile, 8 simdgroups | 237.5 tok/s |
+| double-buffered weights + gathered half input | 240.4 tok/s |
+| trim tensor op to `cnt` tokens | 231.6 tok/s |
+| pad shared weight rows | 240.1 tok/s |
+| pad shared input rows | 237.7 tok/s |
+| pad both rows | corrupt output |
+
+The common constraint is the tile shape. Larger chunks raise tok/s
+(4096-token chunk: 245.8 tok/s vs 188.4 at 512) but four-lane prefill still
+OOMs at 768 or 1024 tokens per command buffer. A local tile tweak does not
+beat 2.1 TFLOP/s here; the next real lever is batching MoE across the four
+lanes' chunk-512 prefills, or a hand-written simdgroup kernel with a larger
+effective token tile.
+
 ### Parallel optimization slices (2026-11-29)
 
 Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The
