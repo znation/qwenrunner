@@ -160,3 +160,12 @@ closure's own bind) checks out on paper; the failure is inside the kernel's run 
 binding at the call site). Fix target: make k_kvcopy's else-branch land the copied halves in
 the scratch; validate vdiag 1e-3, then check-batch + replay. This is now a ~1-line-reason kernel
 read, not an open question.
+
+## M8-engine: copy path EXONERATED; divergence = attention existing-key scoring (2026-11-30)
+Corrected probes (were read from the wrong buffer): the swa scratch (arena) holds the history AND
+batch keys at the exact `(pos-kpos0)*HD` indices - k_kvcopy and k_kvprep_b WORK. With correct
+inputs on both sides, the p0>0 batch attention (k_attn_b/k_attn_h) still diverges from the
+decode's k_attn by ~3.3 rmse from layer 0. Next (focused session): line the two kernels' score
+loops over existing keys against each other - scale (both pre-scale 1/sqrt(HD)), sink, rel-bias,
+or the kv_vscale read for history rows. All data-path theories are now exhausted; this is a
+pure arithmetic diff of k_attn_b/h vs k_attn.
