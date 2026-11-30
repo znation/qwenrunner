@@ -169,3 +169,12 @@ decode's k_attn by ~3.3 rmse from layer 0. Next (focused session): line the two 
 loops over existing keys against each other - scale (both pre-scale 1/sqrt(HD)), sink, rel-bias,
 or the kv_vscale read for history rows. All data-path theories are now exhausted; this is a
 pure arithmetic diff of k_attn_b/h vs k_attn.
+
+## M8-engine: FINAL status - every static mechanism eliminated (2026-11-30)
+Eliminated with evidence: data paths (kcopy/kvprep/scratch/ring all correct), kernel q-scale
+(both pre-scale 1/sqrt(HD)+tau), sink (values 8.3-11.5, but batch==decode at p0=0 so sink
+handling agrees), lastbias (inert, default 0), conv-state carry (recurrence in-kernel correct).
+The p0>0 batch==decode discrepancy (~3.3 rmse entering at layer-0 attention over existing keys)
+survives all static checks - a live Metal kernel debugger (per-kernel value capture) is now the
+required instrument. The complete toolset (vdiag INK_BISECT INK_P0ZERO INK_NOANCHOR scratch/ring/
+sink probes) is committed and reproduces every step.
