@@ -1,0 +1,49 @@
+diff --git a/src/engine.rs b/src/engine.rs
+index 557b84d..982e7ca 100644
+--- a/src/engine.rs
++++ b/src/engine.rs
+@@ -1351,6 +1351,17 @@ impl Engine {
+     }
+ 
+ 
++    /// Copy one sequence's conv state to the host (prompt-cache snapshot; the K/V prefix stays in place).
++    pub fn save_cs_seq(&self, seq: usize) -> Vec<u8> {
++        let per = self.cs.length() / self.nseq;
++        unsafe { std::slice::from_raw_parts((self.cs.contents().as_ptr() as *const u8).add(seq * per), per).to_vec() }
++    }
++    /// Restore a `save_cs_seq` snapshot. The GPU must be idle.
++    pub fn load_cs_seq(&self, seq: usize, data: &[u8]) {
++        let per = self.cs.length() / self.nseq;
++        assert_eq!(data.len(), per, "conv-state snapshot size");
++        unsafe { std::ptr::copy_nonoverlapping(data.as_ptr(), (self.cs.contents().as_ptr() as *mut u8).add(seq * per), per); }
++    }
+     /// Clear one sequence's conv state. K/V is overwritten by the next prefill; zeroing the
+     /// whole K/V cache here costs a multi-second Metal page stall on a 16 GB M1.
+     pub fn reset_seq(&self, seq: usize) {
+diff --git a/src/server.rs b/src/server.rs
+index 9f5feea..5ef0f98 100644
+--- a/src/server.rs
++++ b/src/server.rs
+@@ -432,19 +432,10 @@ fn engine_thread(o: &ServeOpts, jobs: Receiver<Job>, ready: Sender<Result<usize,
+             if active > 0 {
+                 // One active lane uses the single-query prefill path (it is much faster than a four-row
+                 // step whose other three rows are parked). Two or more use the batched step.
+-                let (li1, p1) = lanes.iter().enumerate().find(|(_, l)| l.act.as_ref().is_some_and(|a| !a.ended && !a.gone && a.gen.len() < a.max && l.pos + 1 < o.ctx))
+-                    .map(|(i, l)| (i, l.pos)).unwrap_or((0, 0));
+                 let cb = eng.gpu.cmd();
+-                if active == 1 {
+-                    eng.ensure_batch(PF_CHUNK.min(eng.chunk));
+-                    eng.encode_prefill_seq(&cb, li1, p1, 1, true, true);
+-                } else {
+-                    // The four-row step needs the decode arena only. Releasing the prefill arena
+-                    // before it matches the quad CLI and keeps the Metal working set down.
+-                    eng.release_batch();
+-                    eng.gen_reserve(maxpos + 1);
+-                    eng.encode_step4(&cb, pos, true, true);
+-                }
++                eng.release_batch();
++                eng.gen_reserve(maxpos + 1);
++                eng.encode_step4(&cb, pos, true, true);
+                 cb.commit();
+                 cb.waitUntilCompleted();
+                 if !matches!(cb.status(), objc2_metal::MTLCommandBufferStatus::Completed) {
