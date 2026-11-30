@@ -134,3 +134,12 @@ split encode_step_cx/encode_prefill_cx to commit+wait after EVERY layer when INK
 (env-gated; zero cost otherwise). Then diff the first 48 (d) vs first 48 (b) visits, find the first
 diverging visit, and read that layer's kernel/state. This is the sole remaining step to name the
 exact line of the p0>0 batch==decode numerics divergence.
+
+## M8-engine FINAL LOCALIZATION (2026-11-30)
+INK_BISECT (stop=k per-visit residual comparison, reset_done for the verify) shows the
+decode-vs-batch residual rmse ~4 at EVERY k (1..48): the divergence enters at LAYER 0 - the
+first attention over existing keys (p0>0). Both kernels' index math checks out on paper; the
+prime suspect is the kcopy scratch (history keys copied from the swa ring into the batch
+scratch) feeding k_attn_b/k_attn_h - a value/stride mismatch there shifts every attention
+over prior keys. Next test if pursued: dump the scratch history row for position p0-1 vs the
+ring's, or compare k_attn_b scores against k_attn for the first row directly.
