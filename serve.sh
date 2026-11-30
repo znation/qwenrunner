@@ -8,7 +8,7 @@
 # llama.cpp is the only tested engine that serves Inkling 2 Mini over HTTP
 # with a 64k prompt and more than one slot. The erisinky `quad` path is faster
 # in a batch benchmark (31.8 vs 25.4 t/s aggregate at four 16k contexts) and
-# has its own batch-scheduled OpenAI server: ENGINE=erisinky ./serve.sh.
+# has its own continuous four-lane OpenAI server: ENGINE=erisinky ./serve.sh.
 # LAMQ (MLX) is faster on a near-empty prompt but OOMs at 8k and serves one
 # request at a time; Splash, mlx-serve and the 27B/Flash-Next arms from the M5
 # Max branch cannot load this model or fit 16 GB.

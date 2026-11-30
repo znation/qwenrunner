@@ -81,11 +81,9 @@ Three limits:
 * **`INK_CHUNK=512` for prefill.** 1024-token chunks OOM immediately at four
   16k contexts (insufficient memory in the command buffer); 512 costs prefill
   throughput (118 s for 22.6k tokens).
-* **The HTTP server is batch-scheduled.** Up to four requests prefill before
-  their first decode step. A request that arrives while a batch is decoding
-  waits for the next batch: a large prefill mixed with an active batched decode
-  wedges the Metal command buffer on M1. The engine is reset at the batch
-  boundary, so conversation prefix caches do not survive across batches.
+* **No cross-request prompt cache.** The server clears each lane's conv state
+  before a new prompt; K/V is overwritten by that prefill. It does not snapshot
+  conversation prefixes.
 
 ### OpenAI four-lane server (2026-11-29)
 
@@ -100,17 +98,23 @@ Verified over HTTP on this M1, Q2K-Q20, `-c 16384`:
 |---|---|
 | four short prompts | one batch, `batch 4.0`, all four complete, 8.4 s |
 | four 5.6k prompts | one batch, all four complete in **118.5 s**; prefill ~29.5 s/lane, K/V 2.7 GiB |
-| six short prompts | two batches (4 then 2), all complete |
+| two 5.6k prompts staggered by 2 s | second prefills while the first is active; both complete in **61 s** |
+| six short prompts | four run, then two; all complete |
 | single 18-token prompt | **15.6 tok/s** decode |
 | tool call | `finish_reason: tool_calls`, `{"city":"Paris"}` |
 | SSE | `reasoning_content` and `content` deltas, final usage chunk |
 
-The 5.6k result is prefill-bound: 4 × 29.5 s of prefill, then a four-row step.
-That is the price of one M1 Pro GPU with a batch-scheduled server. Requests that
-arrive while a batch is decoding wait for the next batch; the batch boundary
-resets the engine because mixing a large prefill with an active batched decode
-wedges the M1 command buffer. The 10 ms admission window collects requests that
-arrive together.
+The server is continuous: a new request takes a free lane while the others are
+decoding. Prefill is serialized on the one GPU, so it pauses the active batch;
+the batch then resumes with the new lane included. There is no engine reset and
+no request waits for a batch boundary.
+
+Two false starts were measured and removed. Zeroing the atomic completion
+counters before a prefill that followed a decode step stalled one 512-token
+prefill chunk for ~100 s. Zeroing the whole K/V cache for a lane before its
+prefill stalled one chunk for ~69 s (Metal page fault/reclaim on 16 GB). The
+final path clears only that lane's conv state and relies on the new prefill to
+overwrite its K/V; the same 5.6k prefill then runs in ~29.5 s.
 
 Run it with `scripts/serve_quad.sh`, or `ENGINE=erisinky ./serve.sh`. `serve.sh`
 without `ENGINE=erisinky` remains the 64k llama.cpp server.

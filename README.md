@@ -124,10 +124,10 @@ ENGINE=erisinky ./serve.sh
 ```
 
 `POST /v1/chat/completions` (streamed or not), `GET /v1/models`, and
-`/health`. Up to four requests decode together; requests that arrive while a
-batch is decoding wait for the next batch. That boundary is deliberate: on the
-M1 build a large prefill mixed with an active batched decode wedges the Metal
-command buffer. Tool calls, `reasoning_content`, and streamed usage work.
+`/health`. Up to four requests decode together. A request that arrives while
+others are decoding is prefilled into a free lane; prefill pauses the active
+batch, then all busy lanes resume together. Tool calls, `reasoning_content`,
+and streamed usage work.
 
 `scripts/run_quad.sh p1.txt p2.txt p3.txt p4.txt 16` is the CLI batch
 equivalent. It writes `out1..out4.txt`; all four are byte-identical to the

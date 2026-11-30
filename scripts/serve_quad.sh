@@ -2,9 +2,9 @@
 # serve_quad.sh — OpenAI-compatible server for four Inkling lanes on this M1 Pro.
 #
 # Up to four sequences decode together with shared dense weights; each lane has
-# its own 16k context. Requests are collected into a batch. A request that
-# arrives while a batch is decoding waits for the next batch (the engine cannot
-# mix a large prefill with an active batched decode on this M1).
+# its own 16k context. A request that arrives while others are decoding is
+# prefilled into a free lane; prefill pauses the active batch, then all busy
+# lanes resume together.
 #
 # Usage: scripts/serve_quad.sh
 #   env: ERISINKY_DIR (default ~/opt/erisinky-latest)
