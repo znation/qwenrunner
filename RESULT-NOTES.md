@@ -231,3 +231,16 @@ FIX (pending): correct the batch's layer-1 attention-mix state-1 source (cur boo
 encode_prefill_verify / vo mapping), so the mix reads the true layer-0 out for the target row.
 Beyond this the divergence is a ~0.03 mix-input delta amplified by the model to ~0.15-0.18
 final-hidden rmse (max logit ~2), entering at layer 1; k=1 exact.
+
+## M8-engine ROOT CAUSE (conclusive, 2026-11-30): layer-1 attention-mix reads a CLOBBERED residual
+mix-b s_off[1]=3470656 == b.vec(2) EXACTLY (layer-1 cur = layer-0 out id 2). Same address read
+as -0.018 by res0 at k=1 (post-layer-0) but -0.0236 at the k=2 layer-1 attention mix. Layer-0 is
+deterministic -> b.vec(2) is CLOBBERED between layer-0's write and layer-1's attention mix.
+The decode mirrors it (own id-2 region: -0.0504, clobbered differently). So BOTH paths read a
+stale/clobbered state-1; the DIFFERENT clobber values drive the layer-1+ divergence (and the
+fp16 xh0 = 0 zeroes the hgemm QKV feed). This is the k>=2 FINALHIDDEN divergence origin.
+FIX (needs the exact clobbering writer): protect the block `cur` residual vec slot across the
+layer boundary so it is NOT overwritten before the attention mix reads it. Remaining step:
+identify which layer-1 write overwrites vec id 2 (3470656), then fix the lifetime. All prior
+root causes (banks, layer-0 attn, keys, scratch, ring, precision, row-stagger, mix states)
+refuted by committed probes (fork m5max @369ae39).
