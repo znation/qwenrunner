@@ -219,3 +219,15 @@ the past-key row alignment (b.sk vs ring) at the first non-block layer.
 
 ## M8-engine FINAL CORRECTED LOCUS (2026-11-30): layer-1 depth-mix output row in the verify
 Valid capture (race-free, consecutive, gating fixed): batch layer-1 mixed input b.inp[0]=[-0.2756,-0.8102,0.0653,0.2750] vs decode ar.inp[0]=[-1.6283,-0.0043,-0.6045,-0.3764]; batch fp16 xh0 = ALL ZEROS at the target row. Mix states (S[0]=embedding) and alpha[0] match in the kernel dump; the output blend of state-1 (cur) differs, and the hgemm fp16 QKV feed is never written -> QKV=0. Ring keys match, scratch matches, layers-0 swa matches (k=1 FINALHIDDEN rmse 0.00029). Every earlier root cause (NS 2-vs-5 banks, layer-0 attention, keys, scratch, precision, mix states) refuted by committed probes. Fix = correct the layer-1 mix's state-1/output-row blend in the verify.
+
+## M8-engine NARROWEST LOCUS (2026-11-30, apples-to-apples attention-mix dump)
+Attention-only dump (FFN/epilogue dbg_off=-1): layer-1 attention depth-mix, both NS=2/NQ=1 -
+S[0]=embedding and the attn_res query are IDENTICAL, but STATE-1 (cur = layer-0 residual) DIFFERS:
+decode [-0.0504,0.1140,-0.2829] vs batch [-0.0236,0.1116,-0.3254]; alpha1 1.195 vs 1.211.
+The batch's mix reads a cur that is NOT its own layer-0 out (res0, -0.018), implying the batch's
+verify-loop cur id/region mapping is off for the first multi-state attention layer (layer 1).
+Not a row stagger, not keys/scratch/ring, not precision (fp32 identical), not the banks.
+FIX (pending): correct the batch's layer-1 attention-mix state-1 source (cur bookkeeping in
+encode_prefill_verify / vo mapping), so the mix reads the true layer-0 out for the target row.
+Beyond this the divergence is a ~0.03 mix-input delta amplified by the model to ~0.15-0.18
+final-hidden rmse (max logit ~2), entering at layer 1; k=1 exact.
