@@ -143,3 +143,11 @@ prime suspect is the kcopy scratch (history keys copied from the swa ring into t
 scratch) feeding k_attn_b/k_attn_h - a value/stride mismatch there shifts every attention
 over prior keys. Next test if pursued: dump the scratch history row for position p0-1 vs the
 ring's, or compare k_attn_b scores against k_attn for the first row directly.
+
+## M8-engine: border closed to the swa scratch/ring buffer routing (2026-11-30 final)
+INK_BISECT proves the divergence enters at layer 0 attention over existing keys (rmse~4 at every k).
+Scratch probes: the swa scratch is ALLOCATED in the arena A (b.sk via take()) but k_attn_b/h read
+buffer 3 (KV) at k_base=pk=b.sk - the scratch/ring buffer routing between layer_b's kcopy
+(A scratch) and the attention (KV buffer 3) is the exact value-level divergence boundary. Next
+step (focused session): trace which buffer the swa attention actually consumes and where the
+history lands; fix the mismatch; validate vdiag to 1e-3 + check-batch + replay.
