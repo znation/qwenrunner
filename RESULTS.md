@@ -172,6 +172,43 @@ beat 2.1 TFLOP/s here; the next real lever is batching MoE across the four
 lanes' chunk-512 prefills, or a hand-written simdgroup kernel with a larger
 effective token tile.
 
+### Prefix cache and single-lane decode (2026-11-30)
+
+Two server-path fixes on top of `m1-latest`. They are engine changes; the
+production quad server now reuses exact prefix states and avoids the four-row
+decode when only one lane is busy.
+
+**Single active lane.** The server always encoded `encode_step4`, so one
+request paid for four attention/controller rows. A sequence-aware single-row
+`encode_step4`-equivalent path (`encode_step_seq`, using that lane's K/V, conv
+state and logits) takes the same 4k-token prompt from **6.8 to 24.0 t/s**. Four
+cold concurrent identical requests still decode byte-identically.
+
+**Prefix cache.** The old cache kept one conv-state snapshot per lane and only
+matched when the lane's entire cached prompt was a prefix. The new server keeps
+two checkpoints per lane: the shared system-prompt boundary and the end of the
+prompt. The 160 MiB sliding-window ring is shared by `Arc` when a lane copies
+the same checkpoint. A checkpoint is the recurrent conv
+state **and the 1024-key sliding-window ring**; full-attention K/V stays in the
+lane, and the suffix prefill zeroes the full-attention tail and restores the
+ring. The system boundary is found by rendering the leading system/tools/effort
+prompt separately.
+
+Measured on this M1, Q2K-Q20, 16k context, same 3.2k-token system prompt:
+
+| case | before | after |
+|---|---:|---:|
+| first request, cold | 17.3 s | 17.3 s |
+| new conversation, same system prefix | 17.3 s | **0.8 s** |
+| same conversation, repeated/cached | 16.7 s prefill | **0.5-0.7 s prefill** |
+| four concurrent, same system | four full prefills | **0.5-1.2 s** each, identical output |
+
+The SWA ring is not optional: with a conv-state-only checkpoint, cached output
+diverged after position 1024 even though the system bytes matched. Four cached
+lanes now produce the same bytes as a cold request. Checkpoints are capped at
+two per lane (the shared system prefix is kept preferentially); a third
+checkpoint would already be 320 MiB/lane of CPU-side ring copies.
+
 ### Parallel optimization slices (2026-11-29)
 
 Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The

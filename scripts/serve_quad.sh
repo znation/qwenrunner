@@ -4,8 +4,9 @@
 # Up to four sequences decode together with shared dense weights; each lane has
 # its own 16k context. A request that arrives while others are decoding is
 # prefilled into a free lane; prefill pauses the active batch, then all busy
-# lanes resume together. Each lane snapshots its conv state at the end of a
-# prompt; a follow-up prompt sharing that prefix prefills only the new suffix.
+# lanes resume together. Each lane keeps prefix checkpoints (conv state + 1024-key
+# sliding-window ring) at the shared system boundary and at each prompt end, so
+# a follow-up sharing that prefix prefills only the new suffix.
 #
 # Usage: scripts/serve_quad.sh
 #   env: ERISINKY_DIR (default ~/opt/erisinky-latest)
