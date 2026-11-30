@@ -108,3 +108,21 @@ Fix target (localized, needs a careful focused session on the SHARED batched lay
   ctrl_b/k_ctrl_gf/k_ctrl_gf4; validate with vdiag (all rows must match decode to ~1e-3) and
   check-batch + tumwater replay (fleet safety). NOT changed in this session - the batched layer
   is the fleet's live prefill path.
+
+## M8-engine: divergence fully boxed (2026-11-30, final)
+vdiag elimination tree (all committed):
+  future-leak ..... ruled out (garbage-future test: rows 0-3 immune)
+  hgemm ............ ruled out (INK_NO_HGEMM identical)
+  mix-kernel ....... ruled out (INK_OLD_MIXB; t=1 already uses k_mix)
+  anchor-rewrite .. ruled out (INK_NOANCHOR still ~3 rmse)
+  state-carry OBO . ruled out (p0=1 gives 1.79 vs p0=25 3.34 - SATURATES, not constant)
+  p0=0 ............. EXACT (1e-3)
+=> the p0>0 batched prefill's processing of EXISTING context (attention/sink/rel/softmax
+   numerics over >=1 prior keys) diverges from the decode path by a saturating ~3.3 rmse -
+   argmax-fatal (flips near-ties). Any p0>0 prefill - the verify's only mode - is affected.
+ECONOMICS: the decode-family verify (per-depth batched steps across lanes) is exact but costs
+  dense*(1 + 1/E(a)) + draft -> never wins. The batched O(1)-pass verify is the only winner and
+  needs the p0>0 batch == decode numerics fix (a kernel-alignment task in the SHARED batched
+  layer, safe net = vdiag 1e-3 + check-batch + replay). Remaining suspect class: the batch
+  attention's existing-key processing (k_attn_b/h vs k_attn over prior keys) or its sink/rel
+  handling. Next instrument if pursued: per-physical-layer hidden diff via the arena.
