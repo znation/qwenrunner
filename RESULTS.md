@@ -294,7 +294,33 @@ tokenizer and chat template, not fresh Inkling samples. The replay fixture's
 context edits and tool-call rendering are applied. This is an acceptance
 estimate, not a measured end-to-end speculative run.
 
-### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
+### Four-token expert union on real drafts (2026-11-30)
+
+The T=4 verifier reads a union of the four tokens' routed experts. Measured by
+teacher-forcing the recorded output tokens through the decode path and reading
+`eng.routes()` after every token. Eight real turns, prompt trimmed to 1,024
+tokens for the routing probe, 195 four-token blocks:
+
+| per layer | union experts |
+|---|---:|
+| mean | **19.94** |
+| p10 | 17.94 |
+| p50 | **19.96** |
+| p90 | 21.94 |
+
+A single decode token routes to 8 experts, so T=4 MoE weight traffic is
+**~2.5×** one decode step's. Random independent TOPK=8/128 would be ~29 experts;
+the drafts share substantially, but not enough to make the MoE free.
+
+The D=3/T=4 acceptance is 2.67 tokens/check (p50 2.79), so a verifier must stay
+under ~2.7 steps. MoE alone consumes ~2.5× its decode share; the remaining
+dense/attention/controller budget is tight but not yet ruled out. This is the
+input for the dedicated kernel, not proof it wins.
+
+Measurement caveat: prompt truncated to 1,024 tokens; union measured on the
+recorded outputs, not fresh Inkling samples.
+
+### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
 
 Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The
 integrated `main` is `eb263c0`; the other branches remain separate.
