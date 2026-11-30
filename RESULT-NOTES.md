@@ -59,3 +59,13 @@ Diffing the spec's round stream against the dense baseline (inkling routes G tok
 So the engine's spec CANNOT emit greedy-equivalent output while its verify uses the batched
 prefill. M8 requires fixing per-row exactness of the verify prefill (or fall back to sequential
 verification, which forfeits the batched-verify speedup). Open engine task; not closable here.
+
+## 3-epoch retrained draft: 25.4-25.7% acceptance (2026-11-29)
+fix: training loop broke after 1 epoch (it>=400 guard) - removed; LR linear decay 2e-4->2e-5.
+4600 iters (3 epochs, 6 slices, ~90 min). Loss oscillates 0.8-3.3 with position difficulty.
+  held-out (taps_p1): 1.42% -> 13.98% (1ep) -> 25.67% (3ep)
+  deep pos 3000-4096: 1.39% -> 13.57% -> 25.43%
+  engine A/B (844 tok): 1% -> 2% -> 5%
+Trend ~2x per multi-epoch round; still ~2.5x below the ~0.6-0.75 fleet win bar. Diminishing
+returns unknown; next levers: unfreeze the tap->KV mapper (ctx_mix/wkc/wvc), tunwater-style
+(sampled, agent-turn) data, more epochs.

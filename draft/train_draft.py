@@ -356,7 +356,8 @@ def main():
     def loss_fn(P_arg, w0, w1, ids, taps, Ks, Vs):
         return forward(P_arg, F, w0, w1, ids, taps, Ks, Vs, greedy=False)[0]
     lg = mx.value_and_grad(loss_fn, argnums=0)
-    optimizer = opt.AdamW(learning_rate=a.lr, weight_decay=0.01)
+    lr_sched = opt.linear_schedule(a.lr, a.lr * 0.1, a.iters)
+    optimizer = opt.AdamW(learning_rate=lr_sched, weight_decay=0.01)
     it = 0
     t1 = time.time()
     while it < a.iters:
@@ -387,9 +388,6 @@ def main():
                     print(f'it {it}: loss={float(loss):.3f} acc={100.0*m/max(v,1):.0f}%  ({time.time()-t1:.0f}s)', flush=True)
                 it += 1
         print(f'[draft] epoch done, {it} iters', flush=True)
-        # quick acceptance on the first chunk's tail positions
-        if it >= 400:
-            break
     np.savez(a.save, **{k: np.array(v) for k, v in P.items() if isinstance(v, mx.array)})
     print(f'saved {a.save}', flush=True)
 
