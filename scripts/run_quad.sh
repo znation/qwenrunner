@@ -19,6 +19,7 @@ TOKENS="${5:-16}"
 export INK_CHUNK="${INK_CHUNK:-512}"
 if [ ! -x "$BIN" ]; then echo "run_quad: build first: scripts/build_erisinky_latest_m1.sh" >&2; exit 1; fi
 if [ ! -f "$MODEL" ]; then echo "run_quad: weights not found at $MODEL" >&2; exit 1; fi
-exec "$BIN" quad -m "$MODEL" -c "$CTX" \
-  -f "$1" -f2 "$2" -f3 "$3" -f4 "$4" -n "$TOKENS" --greedy \
-  --out1 out1.txt --out2 out2.txt --out3 out3.txt --out4 out4.txt
+ARGS=(quad -m "$MODEL" -c "$CTX" -f "$1" -f2 "$2" -f3 "$3" -f4 "$4"
+      -n "$TOKENS" --greedy --out1 out1.txt --out2 out2.txt --out3 out3.txt --out4 out4.txt)
+if [ "${KV8:-0}" = "1" ]; then ARGS+=(--kv8); fi
+exec "$BIN" "${ARGS[@]}"

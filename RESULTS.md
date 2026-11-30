@@ -1,3 +1,48 @@
+## Six-feature M1 optimization sweep (2026-11-30)
+
+Six isolated experiments were implemented in parallel and merged behind
+default-off flags in `erisinky@cf4513b`. The authoritative serial grid found no
+feature that beats the existing default outside noise.
+
+Quad decode, four identical 5.6k prompts, 16 greedy tokens, `INK_CHUNK=512`:
+
+| arm | flag(s) | aggregate t/s | four-token step | K/V |
+|---|---|---:|---:|---:|
+| **baseline** | none | **29.14** (median of 29.14/28.39/29.42) | 146.4 ms | 2 688 MiB |
+| depth-aware attention | `INK_ATTN_DEPTH=1` | 28.97 (median of 29.60/28.41/28.97) | 144.1-150.2 ms | 2 688 MiB |
+| KV8 | `--kv8` | 29.06 | 146.8 ms | 1 344 MiB |
+| four-row MoE | `INK_VERIFY4=1 INK_GEMM4=1 INK_MOE4=1` | 28.17 | 151.5 ms | 2 688 MiB |
+| Q2_0 GU model | `Inkling-2-Mini-M1-Q20-Q20.gguf` | 21.7 at 1k | 196.6 ms | 1 664 MiB |
+
+At 1k prompts the same arms were 30.9, 30.8, 30.7, 30.8 and 21.7 t/s. The
+quantized Q2_0 gate-up model is 7.4% smaller but **30% slower**; the four-row
+MoE is exact (`pfcheck` 176-181 ms vs 139-144 ms pair) but remains slower than
+two pair passes.
+
+Other results:
+
+* **Attention:** a fused last-split combine was implemented but was
+  nondeterministic across threadgroups and was dropped. Depth-aware split-K is
+  exact and sometimes ~1.6% faster, but the repeat grid shows no reliable win.
+* **KV8:** exactness is not promised; decode is equal at 5.6k and 13.5k. It
+  halves K/V memory (2 688 → 1 344 MiB for four lanes) and is a capacity lever,
+  not a speed lever. `serve_quad.sh` now passes `KV8=1` as `--kv8`.
+* **Adaptive prefill:** `INK_PREFILL_ADAPT=1` cannot raise the single-lane
+  chunk above 512 within the 11.84 GiB Metal working set on this 16 GB host.
+  A 7 268-token prefill measured 40.35 s baseline vs 40.26 s adaptive.
+* **Speculation:** `INK_SPEC2=1` verifies two tokens with decode-shaped kernels.
+  It is byte-identical, including the rejected-draft rollback path, but measured
+  23.34 vs 25.20 t/s at 2.7k (0.85 accepted drafts/check) and 23.73 vs 23.84 at
+  5.6k. It loses; leave it off.
+* **Four-row MoE:** the previously inexact kernel was made exact by hoisting
+  `simd_sum` out of `lane==0` and using a `4*TOPK*FF` activation stride. The
+  176/181 ms pfcheck times are slower than the pair path, so it remains
+  `INK_MOE4`-gated.
+
+Conclusion: **the best measured combination is the existing default**. The six
+features are committed and selectable for further kernel work, but none is a
+net decode or prefill win on this M1 Pro.
+
 
 ## Correct 64k result on M1 (2026-11-29)
 

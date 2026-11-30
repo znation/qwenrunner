@@ -32,5 +32,7 @@ if [ ! -f "$MODEL" ]; then
   echo "serve_quad: see README, 'Weights'" >&2
   exit 1
 fi
-echo "serve_quad: $BIN model=$(basename "$MODEL") ctx=$CTX/lane lanes=4 http://$HOST:$PORT/v1"
-exec "$BIN" serve -m "$MODEL" -c "$CTX" --host "$HOST" --port "$PORT" --alias "$ALIAS" --effort "$EFFORT" "$@"
+ARGS=(-m "$MODEL" -c "$CTX" --host "$HOST" --port "$PORT" --alias "$ALIAS" --effort "$EFFORT")
+if [ "${KV8:-0}" = "1" ]; then ARGS+=(--kv8); fi
+echo "serve_quad: $BIN model=$(basename "$MODEL") ctx=$CTX/lane lanes=4 kv8=${KV8:-0} http://$HOST:$PORT/v1"
+exec "$BIN" serve "${ARGS[@]}" "$@"
