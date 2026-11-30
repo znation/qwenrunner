@@ -216,3 +216,6 @@ Layer-0 fully matches (FINALHIDDEN rmse 0.00029). Divergence enters at layer 1; 
 remaining asymmetric input beyond the (proven-identical) mix is the attention past-key cache
 (fp16 ring vs batch swa scratch at p0>0). Next: compare layer-1 attention's prepared query and
 the past-key row alignment (b.sk vs ring) at the first non-block layer.
+
+## M8-engine FINAL CORRECTED LOCUS (2026-11-30): layer-1 depth-mix output row in the verify
+Valid capture (race-free, consecutive, gating fixed): batch layer-1 mixed input b.inp[0]=[-0.2756,-0.8102,0.0653,0.2750] vs decode ar.inp[0]=[-1.6283,-0.0043,-0.6045,-0.3764]; batch fp16 xh0 = ALL ZEROS at the target row. Mix states (S[0]=embedding) and alpha[0] match in the kernel dump; the output blend of state-1 (cur) differs, and the hgemm fp16 QKV feed is never written -> QKV=0. Ring keys match, scratch matches, layers-0 swa matches (k=1 FINALHIDDEN rmse 0.00029). Every earlier root cause (NS 2-vs-5 banks, layer-0 attention, keys, scratch, precision, mix states) refuted by committed probes. Fix = correct the layer-1 mix's state-1/output-row blend in the verify.
