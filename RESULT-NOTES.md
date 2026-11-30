@@ -198,3 +198,11 @@ layer() and layer_b() - the loop-control bank seeding. At p0=0 the extra/later b
 ~zero (softmax concentrates) so outputs coincide; at p0>0 they diverge (0.14 attention, 1.67
 residual, 3.3 final). FIX: align the batch's ctl-bank seeding with the decode's; validate with
 vdiag 1e-3, then check-batch + replay.
+
+## M8-engine: mix-state selection diverges at layer 0 (kernel-side, valid dump 2026-11-30)
+With correct stop-gating (done increment restored in layer_b), the k_mix/k_mix_b dump at the
+layer-0 epilogue mix shows: decode state-0 = non-embedding vector ([-0.63, 2.14, -0.45]),
+batch state-0 = the raw embedding ([-1.86, -0.28, 0.24]). The two paths' s_off/state
+construction for the same depth-mix differs => different mixed inputs => the whole layer
+diverges. Fix: align layer_b's mix state list (blocks/cur mapping) with layer()'s; validate
+vdiag 1e-3 then check-batch + replay.
