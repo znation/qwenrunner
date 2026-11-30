@@ -260,7 +260,41 @@ acceptance code case cannot pay for itself. Enabling `INK_SPEC` in the fast
 server would make it slower. N-gram speculation needs a custom 2-4 token verify
 kernel (roughly one step per check), not the existing prefill path. Not shipped.
 
-### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
+### N-gram acceptance on recorded tumwater turns (2026-11-30)
+
+Extracted 16 real tumwater sessions (18 requests each, 272 assistant turns,
+45,442 rendered output tokens) and replayed the same n-gram drafter over the
+tokenized history (prompt + generated). Checks only happen when the drafter
+returns a non-empty suffix; otherwise one normal decode step is taken.
+
+| draft depth | checks | fallback steps | accepted draft/check | accepted total/check | p10/p50/p90 per turn |
+|---:|---:|---:|---:|---:|---:|
+| 2 | 16,477 | 8,126 | 1.27 | 2.27 | 2.03 / 2.32 / 2.62 |
+| 3 | 13,998 | 8,126 | 1.67 | 2.67 | 2.31 / 2.79 / 3.30 |
+| 4 | 12,552 | 8,126 | **1.98** | **2.98** | **2.50 / 3.13 / 3.84** |
+
+D=4 acceptance histogram: `q=0` 4,294; `q=1` 1,702; `q=2` 1,146;
+`q=3` 758; **`q=4` 4,652**.
+
+For a verifier costing `C` decode steps and one check plus fallback steps:
+
+```
+speedup = 45,442 / (8,126 + 12,552*C)
+C=2.0 -> 1.37x    C=2.5 -> 1.15x    C=3.0 -> 0.99x
+```
+
+So a **four-token** verifier is the only useful target: it must cost below
+three decode steps, and ~2 steps to get a meaningful win. Two-token
+verification cannot win (its best possible yield is 2.27 tokens/check, while the
+existing T=2 verifier is 5.8 steps). The existing prefill T=4 is 7.95 steps;
+this is the kernel target.
+
+Caveat: outputs are recorded tumwater text tokenized with the Inkling
+tokenizer and chat template, not fresh Inkling samples. The replay fixture's
+context edits and tool-call rendering are applied. This is an acceptance
+estimate, not a measured end-to-end speculative run.
+
+### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
 
 Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The
 integrated `main` is `eb263c0`; the other branches remain separate.
