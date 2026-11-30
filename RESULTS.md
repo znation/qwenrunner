@@ -81,9 +81,9 @@ Three limits:
 * **`INK_CHUNK=512` for prefill.** 1024-token chunks OOM immediately at four
   16k contexts (insufficient memory in the command buffer); 512 costs prefill
   throughput (118 s for 22.6k tokens).
-* **No cross-request prompt cache.** The server clears each lane's conv state
-  before a new prompt; K/V is overwritten by that prefill. It does not snapshot
-  conversation prefixes.
+* **Prompt cache only on a full cached prefix.** Lane affinity reuses a lane
+  when its entire cached prompt is a prefix of the new one; otherwise that
+  lane's conv state is cleared and the prompt is prefilled in full.
 
 ### OpenAI four-lane server (2026-11-29)
 
@@ -96,13 +96,37 @@ Verified over HTTP on this M1, Q2K-Q20, `-c 16384`:
 
 | check | result |
 |---|---|
-| four short prompts | one batch, `batch 4.0`, all four complete, 8.4 s |
+| four short prompts | one batch, `batch 4.0`, all four complete, 3.4 s |
 | four 5.6k prompts | one batch, all four complete in **118.5 s**; prefill ~29.5 s/lane, K/V 2.7 GiB |
 | two 5.6k prompts staggered by 2 s | second prefills while the first is active; both complete in **61 s** |
 | six short prompts | four run, then two; all complete |
 | single 18-token prompt | **15.6 tok/s** decode |
 | tool call | `finish_reason: tool_calls`, `{"city":"Paris"}` |
 | SSE | `reasoning_content` and `content` deltas, final usage chunk |
+
+### Prompt cache and lane affinity (2026-11-30)
+
+Each lane keeps its K/V and takes a GPU snapshot of its conv state at the end
+of a prompt. The snapshot copy is encoded **inside the same command buffer as
+the last prefill chunk**; a separate blit or host read poisoned the next full
+prefill (69–133 s stalls). A later request that starts with the lane's entire
+cached prompt restores the conv state and prefills only the suffix. Lane
+affinity chooses the free lane with that complete cached prefix; otherwise it
+falls back to LRU and a full prefill.
+
+Measured on the final build:
+
+| check | result |
+|---|---|
+| 5.6k prompt, fresh | 28.0 s prefill, `cached_tokens: 0` |
+| same conversation, cached | **0.8 s prefill**, `cached_tokens: 5271`, identical output |
+| four lanes, first turn | 3.4 s |
+| four lanes, second turn | **2.6 s**, all four `cached_tokens: 19` |
+
+The K/V prefix stays in the lane; only the conv-state snapshot is copied to a
+per-lane GPU buffer (about 3.8 MB each), so the cache does not double K/V
+memory. Cache hits require the new prompt to contain the old prompt as a
+prefix; a divergent or shorter prompt is a full prefill.
 
 The server is continuous: a new request takes a free lane while the others are
 decoding. Prefill is serialized on the one GPU, so it pauses the active batch;

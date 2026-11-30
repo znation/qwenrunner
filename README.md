@@ -129,6 +129,13 @@ others are decoding is prefilled into a free lane; prefill pauses the active
 batch, then all busy lanes resume together. Tool calls, `reasoning_content`,
 and streamed usage work.
 
+Prompt cache: each lane snapshots its conv state on the GPU at the end of a
+prompt, inside the same command buffer as the prefill. A later prompt whose
+complete cached prompt is its prefix restores that state and prefills only the
+new suffix; lane affinity picks the matching free lane. Measured 5.6k depth:
+**28.0 s fresh prefill → 0.8 s cached**, identical output. Four lanes' second
+turn: **2.6 s, all four `cached_tokens: 19`**.
+
 `scripts/run_quad.sh p1.txt p2.txt p3.txt p4.txt 16` is the CLI batch
 equivalent. It writes `out1..out4.txt`; all four are byte-identical to the
 single-stream output when the prompts match.
