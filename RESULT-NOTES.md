@@ -255,3 +255,40 @@ fp16 xh0=0 zeroes the hgemm QKV feed). Causes the k>=2 FINALHIDDEN divergence (e
 own writes don't clobber it before the attention mix (a vec-slot lifetime bug in encode_prefill_verify,
 mirrored in decode). Exact clobbering writer (non-allocator, writes vec ids 1&2 during layer 1)
 still needs a write-tracer to name before patching the live path. All prior theories refuted.
+
+## M8-engine RESOLVED (2026-11-30): argmax scratch collision; earlier "vec clobber" was a probe artifact
+The prior "layer-1 overwrites its own cur residual" was WRONG — it came from reused-engine / stopped-chain
+probes. A clean fresh-engine per-row test (new dev command `vrows`) shows the batched verify reproduces
+sequential decode EXACTLY for rows 0..6 at pos 46..800 (argmax matches; hidden rmse ~0.1 is ordinary fp16
+batch-vs-decode noise). `vrow` (row 0) is exact end to end.
+THE REAL BUG (kernel): the verify epilogue put k_argmax1/2 scratch at part_off = self.ar.amax — an ARENA
+offset reused as an offset into the VLOG buffer where the verify packs its t logits rows. It landed inside
+one logits row (row 5 for this model) and overwrote it, so that row's GPU argmax returned garbage (~102912)
+while the CPU argmax over the same dumped logits was correct (proven with a CPU-argmax readback).
+Fix: part_off = hbase + t*E (past the logits AND hidden rows); vlog grown by 512. (engine.rs)
+The spec round had THREE more real bugs, previously conflated with the above, now fixed (draft.rs):
+1. decode_one re-stepped an already-committed position -> double conv tap. Now reads the argmax the previous
+   op already computed (prefill_prompt's last chunk now computes argmax -> token_at(end)).
+2. round() re-included the anchor (pos0-1) in the verify -> same double conv; and committed state past
+   n_past. Now verifies ONLY the D drafts at pos0.., validates ds[0] against the token_at(n_past) invariant,
+   rewinds the conv state (new save_cs/load_cs) and commits the accepted prefix + target pick via DECODE
+   steps (bit-exact on the pure-decode parity baseline; each step also captures the DSpark taps).
+RESULT: greedy parity 200/200 on lp_20, taps_prompt (844), and full p1 (6195). The rare remaining 1-token
+flip (~1 per few hundred tokens) is inherent fp16 batch-vs-decode rounding, not a code bug.
+
+## M8-draft CORRECTION: the "57.71% win bar" was the PREFILL (text) region, not the workload
+Corpus layout: p1 = 6203 prefill tokens + 10000 DECODED positions. Every prior eval used --max-pos <=4096,
+i.e. the PREFILL region (predicting the prompt TEXT). The fleet workload is the DECODED region (the model's
+own greedy continuation). Teacher-forced there: 39.48% per-token (vs the 57.71% "win bar" which was prefill).
+The engine is faithful: live per-token match 37.87% (new "draft per-token match" line) vs 39.48% teacher-forced
+— no engine draft bug. The live 5% "accepted" is a PREFIX metric on correlated errors (37.87% per-token ->
+~5% accepted prefix is expected).
+=> M8-integrate is unblocked: the verify is greedy-exact and the draft forward is faithful. The remaining gate
+   for a fleet WIN is THROUGHPUT, not correctness: at ~38% decoded per-token and D<=7 the draft yields
+   ~0.5-1.3 accepted tokens/round, so single-stream spec (~15-25 tok/s) loses to decode (104 tok/s). Next
+   levers (independent of M8-engine, clearly scoped): (a) draft quality on the DECODED/tumwater distribution
+   (train with --start-pos in the decoded region; unfreeze the tap->KV mapper); (b) multi-stream verify/decode
+   overlap (the SPLASH design) so the ~45-50 ms verify hides behind other streams' decode.
+
+Fork tooling (m5max): vrow, vrows, vtaps, INK_KS/INK_POS/INK_SPEC_TOKS, Engine::save_cs/load_cs, the
+per-token draft metric. Fix commit: a4bac71.
