@@ -151,3 +151,12 @@ buffer 3 (KV) at k_base=pk=b.sk - the scratch/ring buffer routing between layer_
 (A scratch) and the attention (KV buffer 3) is the exact value-level divergence boundary. Next
 step (focused session): trace which buffer the swa attention actually consumes and where the
 history lands; fix the mismatch; validate vdiag to 1e-3 + check-batch + replay.
+
+## M8-engine: bug = k_kvcopy ring->scratch copy fails at p0>0 (2026-11-30 final)
+Probes (committed): the swa RING holds the prompt keys (fp16 nonzero at positions 0-25); the
+BATCH SCRATCH (b.sk) reads ALL ZEROS after the verify - the history kcopy never lands.
+k_kvcopy addressing (ring pos%cap -> scratch idx=pos-kpos0, kv_t units, buffer3=ring via the
+closure's own bind) checks out on paper; the failure is inside the kernel's run (dispatch/args/
+binding at the call site). Fix target: make k_kvcopy's else-branch land the copied halves in
+the scratch; validate vdiag 1e-3, then check-batch + replay. This is now a ~1-line-reason kernel
+read, not an open question.
