@@ -320,7 +320,31 @@ input for the dedicated kernel, not proof it wins.
 Measurement caveat: prompt truncated to 1,024 tokens; union measured on the
 recorded outputs, not fresh Inkling samples.
 
-### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
+### T=4 verifier prototype (2026-11-30)
+
+An experimental `INK_VERIFY4` path replaces the four-token prefill MoE with two
+exact two-row unions and raw down outputs followed by the ordinary prefill
+post-conv/state epilogue. It is not enabled by default and is not a production
+speculative path.
+
+| four-token prefill | GPU time | decode steps |
+|---|---:|---:|
+| ordinary T4 prefill | 292.5 ms | 8.1 |
+| `INK_VERIFY4` pair-union MoE | **172.0 ms** | **4.8** |
+| same, skip MoE classes | 103.5 ms | 2.9 |
+| same, skip qkv/wo/router/ctrl | 101.3 ms | 2.8 |
+
+The pair-MoE prototype is exact on a 32-token raw probe (byte-identical output),
+but still costs **4.8 decode steps**. The T4/D=3 acceptance target is ~2.7
+tokens/check, so it cannot pay for itself. MoE is 69 ms and dense/attention is
+the other ~103 ms; even a free MoE would be at the threshold. A dedicated dense
+kernel is necessary before this can be reconsidered, and the two-row union
+traffic is already above the measured four-token union.
+
+The existing four-row MoE kernels were rejected: their output was not exact
+(argmax 1000 vs 31354 on the probe).
+
+### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
 
 Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The
 integrated `main` is `eb263c0`; the other branches remain separate.
