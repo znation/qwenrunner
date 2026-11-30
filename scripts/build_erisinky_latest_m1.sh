@@ -1,17 +1,18 @@
 #!/usr/bin/env bash
-# build_erisinky_latest_m1.sh — latest upstream ErisInky (4be5bed) with the
-# M1 support + reusable M5 pieces (GPU-class split-K, INK_IGNORE_EOS).
+# build_erisinky_latest_m1.sh — znation/erisinky m1-latest at the final optimized
+# commit (single-stream decode + snapshot + pass-3 mask + duo union MoE).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${ERISINKY_DIR:-$HOME/opt/erisinky-latest}"
-COMMIT="${ERISINKY_COMMIT:-4be5bed}"
+REMOTE="${ERISINKY_REMOTE:-https://github.com/znation/erisinky.git}"
+BRANCH="${ERISINKY_BRANCH:-m1-latest}"
 
 if [ ! -d "$DIR/.git" ]; then
-  git worktree add --detach "$DIR" 2>/dev/null || git clone https://github.com/Eriskii/erisinky.git "$DIR"
+  git clone "$REMOTE" "$DIR"
 fi
 cd "$DIR"
-git fetch --depth 1 origin "$COMMIT"
+git fetch "$REMOTE" "$BRANCH"
 git checkout -q -f FETCH_HEAD
-git apply "$ROOT/patches/erisinky-latest-m1.patch"
+# m1-latest carries the optimizations; no patch is applied.
 cargo build --release
 echo "built: $DIR/target/release/inkling"
