@@ -342,7 +342,8 @@ kernel is necessary before this can be reconsidered, and the two-row union
 traffic is already above the measured four-token union.
 
 The existing four-row MoE kernels were rejected: their output was not exact
-(argmax 1000 vs 31354 on the probe).
+(argmax 1000 vs 31354 on the probe). The T4 path remains env-gated
+(`INK_VERIFY4`, with `INK_GEMM4` for the dense tile) and is not production.
 
 ### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
 
