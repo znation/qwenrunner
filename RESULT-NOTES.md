@@ -79,3 +79,16 @@ The draft has crossed the ~0.6-0.75 fleet win bar's lower edge. M8-draft satisfi
 the verify-prefill engine fix (M8-engine) is now the priority - acceptance is no longer the gate.
 Temper the optimism: fleet round-cost estimates put the win break-even at a~0.65-0.75, so the
 margins are thin at 0.55; the q/rejection path still matters for the temp-0.6 fleet.
+
+## M8-engine ROOT CAUSE located (2026-11-29, vdiag)
+vdiag compares an 8-row verify prefill against sequential decodes on the SAME continuation:
+  rows 0-1 match greedy; rows 2-7 predict wrong-but-real tokens, and REPLACING the future batch
+  rows with garbage CHANGES rows 3-7's predictions (rows 0-1 immune) => the batched layer's
+  residual/conv/bank state chain propagates FUTURE rows backward into rows >= 2 at mid-context.
+The fleet's normal prefills never expose it (they consume only the LAST row's prediction, which
+is causally valid). The dflash verify needs EVERY row's own causal prediction.
+Fix path: isolate per-row causal state in the batched layer (k_postconv_b / block-state / bank
+propagation) for multi-row batches, or give the verify a sequential-decode path per row (costlier);
+regression: check-batch + vdiag rows 1-7 must all match greedy, then spec parity 16/16 at depth.
+NOT attempted blind: the batched layer is the fleet's shared prefill path - the fix needs its own
+focused session with check-batch + the tumwater replay as the safety net.
