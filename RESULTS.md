@@ -81,8 +81,39 @@ Three limits:
 * **`INK_CHUNK=512` for prefill.** 1024-token chunks OOM immediately at four
   16k contexts (insufficient memory in the command buffer); 512 costs prefill
   throughput (118 s for 22.6k tokens).
-* **No HTTP server.** `quad` is a CLI batch path; `serve.sh` remains
-  llama.cpp. Serving four lanes over OpenAI needs the server loop ported.
+* **The HTTP server is batch-scheduled.** Up to four requests prefill before
+  their first decode step. A request that arrives while a batch is decoding
+  waits for the next batch: a large prefill mixed with an active batched decode
+  wedges the Metal command buffer on M1. The engine is reset at the batch
+  boundary, so conversation prefix caches do not survive across batches.
+
+### OpenAI four-lane server (2026-11-29)
+
+`m1-latest` now has `inkling serve`: `POST /v1/chat/completions` (streamed or
+not), `GET /v1/models`, `/health`. It renders the Inkling chat template and
+parses `reasoning_content`, `content`, and OpenAI `tool_calls`; each request
+gets its own lane and 16k context. The server thread owns the GPU.
+
+Verified over HTTP on this M1, Q2K-Q20, `-c 16384`:
+
+| check | result |
+|---|---|
+| four short prompts | one batch, `batch 4.0`, all four complete, 8.4 s |
+| four 5.6k prompts | one batch, all four complete in **118.5 s**; prefill ~29.5 s/lane, K/V 2.7 GiB |
+| six short prompts | two batches (4 then 2), all complete |
+| single 18-token prompt | **15.6 tok/s** decode |
+| tool call | `finish_reason: tool_calls`, `{"city":"Paris"}` |
+| SSE | `reasoning_content` and `content` deltas, final usage chunk |
+
+The 5.6k result is prefill-bound: 4 × 29.5 s of prefill, then a four-row step.
+That is the price of one M1 Pro GPU with a batch-scheduled server. Requests that
+arrive while a batch is decoding wait for the next batch; the batch boundary
+resets the engine because mixing a large prefill with an active batched decode
+wedges the M1 command buffer. The 10 ms admission window collects requests that
+arrive together.
+
+Run it with `scripts/serve_quad.sh`, or `ENGINE=erisinky ./serve.sh`. `serve.sh`
+without `ENGINE=erisinky` remains the 64k llama.cpp server.
 
 ### Parallel optimization slices (2026-11-29)
 

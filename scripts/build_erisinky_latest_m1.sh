@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # build_erisinky_latest_m1.sh — znation/erisinky m1-latest at the final optimized
-# commit (single-stream decode + snapshot + pass-3 mask + duo/quad union MoE).
+# commit (single-stream decode + snapshot + pass-3 mask + duo/quad union MoE +
+# OpenAI four-lane serve).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="${ERISINKY_DIR:-$HOME/opt/erisinky-latest}"

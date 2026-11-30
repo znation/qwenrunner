@@ -7,10 +7,11 @@
 # Why this engine: measured on this machine (RESULTS.md, "M1 Pro 16 GB").
 # llama.cpp is the only tested engine that serves Inkling 2 Mini over HTTP
 # with a 64k prompt and more than one slot. The erisinky `quad` path is faster
-# in a batch benchmark (31.8 vs 25.4 t/s aggregate at four 16k contexts) but
-# has no HTTP server. LAMQ (MLX) is faster on a near-empty prompt but OOMs at
-# 8k and serves one request at a time; Splash, mlx-serve and the 27B/Flash-Next
-# arms from the M5 Max branch cannot load this model or fit 16 GB.
+# in a batch benchmark (31.8 vs 25.4 t/s aggregate at four 16k contexts) and
+# has its own batch-scheduled OpenAI server: ENGINE=erisinky ./serve.sh.
+# LAMQ (MLX) is faster on a near-empty prompt but OOMs at 8k and serves one
+# request at a time; Splash, mlx-serve and the 27B/Flash-Next arms from the M5
+# Max branch cannot load this model or fit 16 GB.
 #
 # Shapes measured at 64k/slot (q8_0 KV unless noted, ubatch as shown):
 #
@@ -28,10 +29,10 @@
 # Use NP=2 when aggregate throughput matters; use NP=1 for the fastest single
 # stream. q4 KV prefills faster (2 x 64k only); FLEET=1 gives 4 x 16k.
 #
-# The other fast engines do not satisfy the served shape: Strata SQ-10 reaches
-# 19.9 t/s but clamps context to 12,288 (q4 KV, one slot); erisinky m1-latest
-# is correct and does 31.8 t/s aggregate as a four-stream batch, but it is a
-# CLI, not an HTTP server. See RESULTS.md, "Quad: four lanes".
+# The other fast engines do not satisfy this 64k server shape: Strata SQ-10
+# reaches 19.9 t/s but clamps context to 12,288 (q4 KV, one slot); erisinky
+# m1-latest is correct and does 31.8 t/s aggregate as a four-stream batch, with
+# a 16k-per-lane OpenAI server. See RESULTS.md, "Quad: four lanes".
 #
 # Why the other flags:
 #   * IQ2_XXS is 7.89 GiB. Q2_K_XL is 8.50 GiB with better KLD/top-1 (Unsloth
@@ -62,9 +63,13 @@
 #   KV=q4_0 ./serve.sh               # 2 x 64k, faster cold prefill
 #   NP=1 ./serve.sh                  # 1 x 64k
 #   FLEET=1 ./serve.sh               # 4 x 16k, max aggregate
+#   ENGINE=erisinky ./serve.sh       # four-lane erisinky OpenAI server (16k/lane)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ "${ENGINE:-llama}" = "erisinky" ]; then
+  exec "$ROOT/scripts/serve_quad.sh" "$@"
+fi
 LLAMA_DIR="${LLAMA_DIR:-$HOME/opt/llama-cpp}"
 BIN="${LLAMA_BIN:-$LLAMA_DIR/build/bin/llama-server}"
 

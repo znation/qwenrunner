@@ -11,7 +11,8 @@ Two paths ship:
 * **erisinky**, the Rust + Metal engine from `znation/erisinky@m1-latest`,
   built for this SoC. Its `quad` command decodes **four streams together**
   with shared dense weights and a union-expert MoE inside each pair. It is the
-  fastest measured aggregate on this machine and has no HTTP server.
+  fastest measured aggregate on this machine. It now has an OpenAI-compatible
+  server (`scripts/serve_quad.sh`).
 
 The previous branch tuned Qwen3.8-Flash-Next / Qwen3.8-27B for an M5 Max with
 128 GB. None of that carries over: Flash-Next is 83.6 GB, the 27B builds are
@@ -33,7 +34,7 @@ Measured on this machine, one engine at a time, with the harnesses in
 | 2 × 64k, q8 KV, ub128, 4 CPU expert layers | 5.5 t/s | 11.2 t/s | 355 s (2 at once) | 1.04 s |
 | 2 × 64k, Q2_K_XL weights, q4 KV, ub128 (`QUALITY=1 KV=q4_0`) | 9.1 t/s | 18.4 t/s | 146 s (2 at once) | 0.60 s |
 | 4 × 16k, q8 KV, ub512 (`FLEET=1`) | 6.3 t/s | **25.4 t/s** | 153-243 s (4 at once) | 1.25 s |
-| **4 × 16k ctx, erisinky quad, 4 × 5.6k prompts** (no HTTP) | **7.96 t/s** | **31.8 t/s** | 118 s (4 at once) | n/a |
+| **4 × 16k ctx, erisinky quad, 4 × 5.6k prompts** (OpenAI server) | **7.96 t/s** | **31.8 t/s** | 118 s (4 at once) | n/a |
 
 The default is the fastest **single stream at 64k**: **14.1 t/s end to end**
 against the harness. The engine's own timing for the same 4k depth is
@@ -46,8 +47,8 @@ aggregate at four 5.6k prompts in 16k contexts, 2.7 GiB of K/V for all four,
 118 s to prefill all four at `INK_CHUNK=512` (1024 OOMs). All four streams
 are byte-identical to the single-stream output on the same prompt. The 16k is
 the context capacity, not tested depth: four full 16k prompts need ~7.7 GiB
-of K/V and do not fit beside the 8.2 GiB of weights. It is a benchmark and
-batch path, not an HTTP server yet; `serve.sh` still runs llama.cpp.
+of K/V and do not fit beside the 8.2 GiB of weights. The OpenAI server path
+is `scripts/serve_quad.sh` (or `ENGINE=erisinky ./serve.sh`).
 
 Single-stream microbenchmark at shallow depth, same model: **15.9 t/s** at
 depth 0, 14.8 at 4k, 13.1 at 8k; prefill 126 t/s at 512 tokens, 94 t/s at 8k.
@@ -113,17 +114,24 @@ Env: `MODEL NP CTX UB KV NCMOE FLEET QUALITY CACHE_RAM CTXCP PORT HOST ALIAS
 LOG_DIR THREADS LLAMA_DIR LLAMA_BIN`. `CTX` is per slot; the server's total
 context is `NP * CTX`.
 
-### 4. Fastest measured batch path (erisinky `quad`)
+### 4. Fastest measured path: erisinky four-lane server
 
 ```bash
 scripts/build_erisinky_latest_m1.sh     # znation/erisinky@m1-latest, into ~/opt/erisinky-latest
-scripts/run_quad.sh p1.txt p2.txt p3.txt p4.txt 16
+scripts/serve_quad.sh                   # OpenAI :8090, four 16k lanes
+# or the single entry point:
+ENGINE=erisinky ./serve.sh
 ```
 
-The wrapper runs four prompts in 16k contexts with `INK_CHUNK=512` and prints
-the aggregate/per-stream rates. It writes `out1..out4.txt`; all four are
-byte-identical to the single-stream output when the prompts match. Use 512-token
-prefill chunks: 1024 OOMs at four 16k contexts.
+`POST /v1/chat/completions` (streamed or not), `GET /v1/models`, and
+`/health`. Up to four requests decode together; requests that arrive while a
+batch is decoding wait for the next batch. That boundary is deliberate: on the
+M1 build a large prefill mixed with an active batched decode wedges the Metal
+command buffer. Tool calls, `reasoning_content`, and streamed usage work.
+
+`scripts/run_quad.sh p1.txt p2.txt p3.txt p4.txt 16` is the CLI batch
+equivalent. It writes `out1..out4.txt`; all four are byte-identical to the
+single-stream output when the prompts match.
 
 ## Why llama.cpp and these flags
 
