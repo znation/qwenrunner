@@ -341,9 +341,14 @@ the other ~103 ms; even a free MoE would be at the threshold. A dedicated dense
 kernel is necessary before this can be reconsidered, and the two-row union
 traffic is already above the measured four-token union.
 
-The existing four-row MoE kernels were rejected: their output was not exact
-(argmax 1000 vs 31354 on the probe). The T4 path remains env-gated
-(`INK_VERIFY4`, with `INK_GEMM4` for the dense tile) and is not production.
+The four-row MoE is now exact. The bugs were: `simd_sum` reductions were
+inside `if (lane==0)` in `k_moe_gu4` (only lane 0 was reduced), the four-row
+activation stride was `TOPK*FF` instead of `4*TOPK*FF` (row collisions for
+unions larger than 8), and the batch arena lacked a dedicated `v4act` region.
+After fixing those plus the type-10/42 GU dispatch, a 32-token raw probe is
+byte-identical between the four-row and pair paths. Four-row is not faster
+(173 ms vs 143 ms for the pair path), so it remains env-gated behind
+`INK_MOE4`; the pair path is still the preferred exact path.
 
 ### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
 
