@@ -92,3 +92,19 @@ propagation) for multi-row batches, or give the verify a sequential-decode path 
 regression: check-batch + vdiag rows 1-7 must all match greedy, then spec parity 16/16 at depth.
 NOT attempted blind: the batched layer is the fleet's shared prefill path - the fix needs its own
 focused session with check-batch + the tumwater replay as the safety net.
+
+## M8-engine: root cause pinned to the batched controller cat-state (2026-11-30)
+vdiag now isolates:
+  - p0=0 batch == decode to ~1e-3 rmse (EXACT).
+  - p0>0 batch diverges ~CONSTANT 3.3 rmse at p0=25 AND p0=73 (not rope-offset-scaled; row 0
+    diverges immediately; ALL rows affected; hgemm OFF identical).
+  - No future-leak (garbage-future test: rows 0-3 immune).
+  => the divergence is the p0>0 chunk-boundary state: the batched controller path (ctrl_b over
+     the per-row b.cat_u/cat_m/cath regions) does not seed row 0 from the CARRIED controller
+     state (ar.cat, written by the prior chunk's mix ncopy/hcopy) and/or chains the temporal
+     recurrence row->row, unlike the decode's persistent ctrl_dec/ar.cat.
+Fix target (localized, needs a careful focused session on the SHARED batched layer):
+  seed the batch's first-row cat from the carried state + verify the per-row chain in
+  ctrl_b/k_ctrl_gf/k_ctrl_gf4; validate with vdiag (all rows must match decode to ~1e-3) and
+  check-batch + tumwater replay (fleet safety). NOT changed in this session - the batched layer
+  is the fleet's live prefill path.
