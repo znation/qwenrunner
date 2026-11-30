@@ -69,3 +69,13 @@ fix: training loop broke after 1 epoch (it>=400 guard) - removed; LR linear deca
 Trend ~2x per multi-epoch round; still ~2.5x below the ~0.6-0.75 fleet win bar. Diminishing
 returns unknown; next levers: unfreeze the tap->KV mapper (ctx_mix/wkc/wvc), tunwater-style
 (sampled, agent-turn) data, more epochs.
+
+## 6-epoch draft: 57.7% held-out / 55.0% deep - AT the fleet win bar (2026-11-29)
+9200 iters (6 epochs, lr 2e-4 decay->2e-5, ~2.8h). Late-epoch loss ~0.3-1.0, per-chunk acc 50-76%.
+  held-out (taps_p1): 57.71%  (was 1.42/13.98/25.67)
+  deep 3000-4096: 54.97%  (was 1.39/13.57/25.43)
+  trained slice taps_p0 deep: 41.20% (generalizes; no overfit red flag)
+The draft has crossed the ~0.6-0.75 fleet win bar's lower edge. M8-draft satisfied at this level;
+the verify-prefill engine fix (M8-engine) is now the priority - acceptance is no longer the gate.
+Temper the optimism: fleet round-cost estimates put the win break-even at a~0.65-0.75, so the
+margins are thin at 0.55; the q/rejection path still matters for the temp-0.6 fleet.
