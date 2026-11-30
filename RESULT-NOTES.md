@@ -292,3 +292,68 @@ The engine is faithful: live per-token match 37.87% (new "draft per-token match"
 
 Fork tooling (m5max): vrow, vrows, vtaps, INK_KS/INK_POS/INK_SPEC_TOKS, Engine::save_cs/load_cs, the
 per-token draft metric. Fix commit: a4bac71.
+
+## M8-integrate: fused 4-way verify built (5x, exact) — the win is now gated on ACCEPTANCE
+Built the paged multi-sequence verify the 4-lane fleet needs (fork commits 9e60e7a, d74cc8c, 8141270, 98437b2):
+- BatchEngine::verify_packed(seqs, &[(seq,p0,toks)]) — N seqs' D draft tokens in ONE packed forward, per-token
+  target argmax for every position. EXACT vs sequential paged decode: 28/28 (B=4,D=7) at p0=14/26/2462.
+  Cost 48-58 ms (28 tok) vs 246-275 ms sequential = ~5x. Epilogue: k_out_mix_gather over all rows (identity
+  gather) -> k_lmhead_argmax_sg -> k_argmax_batch; arena already sizes am_part/fh for cap rows.
+- Full DSpark tap capture in the packed forward (slots 0/1/2 residuals + slot-3 normed hidden as f32 via a new
+  buffer-8 TAP write in k_out_mix_gather). Zero cost when taps off.
+- Per-lane draft KV (load_lanes/set_lane). Single-stream spec unchanged (64/64).
+END-TO-END ARITHMETIC at the draft's REAL decoded acceptance (39.48% teacher-forced / 37.87% live per-token):
+  expected accepted per lane = Sum p^i (p=0.38,D=7) ~ 0.61; +1 target pick = 1.61/lane; x4 ~= 6.4 tokens/round.
+  best-case fused: draft ~20 + verify 48 + commit ~10-25 = 78-93 ms -> ~69-82 t/s vs dense fleet 73 t/s = a WASH.
+  Ceiling is ACCEPTANCE: 38% -> ~1.1x; 60% -> ~1.75x; 70% -> ~2.3x. The verify's 5x only multiplies the verify
+  slice; the round is dominated by draft+commit and yields too few tokens at 38%.
+=> Highest-leverage step is raising decoded acceptance, then wiring the loop. IN PROGRESS: fine-tune the draft
+   on the decoded region (train_draft.py --start-pos 6370 --max-pos 17000, decoded starts 6011-6370 per file;
+   init from /tmp/draft_retrained.gguf, 4000 iters, lr 1e-4 -> draft/draft_dec.npz). Previous prefill-region
+   "57.71%" is irrelevant to the fleet; the decoded teacher-forced baseline is 39.48%.
+
+## Tumwater vs generic drafter: 2x2 (2026-11-30)
+Corpus: 8 tumwater sessions (tumwater_replay.py extract -> flatten first-turn messages -> tapsdump),
+tw_0..tw_7, ~10k decoded positions each. Decoded starts (nrec-10000): tw_0=12957,tw_1=7634,tw_2=11047,
+tw_3=9248,tw_4=8762,tw_5=8284,tw_6=9147,tw_7=9612. CAVEAT: prompts are a flattened (off chat-template)
+render, so the target continues them degenerately -> weak signal; the real chat-template distribution differs.
+Drafters (all init /tmp/draft_retrained.gguf, 4000 iters, lr 1e-4, decoded windows):
+  gen  = p0,p2,p3,p4,p5 decoded (holds out p1)            -> draft_gen.gguf
+  tw   = tw_1,2,4,5,6 decoded (holds out tw_0,tw_3,tw_7)  -> draft_tw.gguf
+  dec  = all p0..p5 decoded (p1 contaminated) reference   -> draft_dec.gguf
+TEACHER-FORCED per-token acceptance (%), rows=drafter, cols=test decoded region:
+        p1     tw_0   tw_3   tw_7
+  gen   70.37  2.67   2.21   3.20
+  tw     9.60  6.14   3.72   6.09
+  dec   72.60  2.72   2.27   2.96
+=> Tumwater-pure gains ~2.0x on tumwater (2.7->5.3 avg) but regresses generic ~7.3x (70.4->9.6). The
+   tumwater gain is ~+2.6 points on a useless ~5% absolute; the generic loss is ~-61 points. PURE tumwater
+   is NOT justified. Mixed variant training (tw_train + p0,p2,p3,p4,p5) in progress -> draft_mix.
+LIVE (engine spec, n=200): PARITY is 200/200 on p1 and on a ~12.4k generic prompt (verify is depth-clean);
+  on the tw prompts parity drifts (43-92/200) for EVERY drafter incl. the target-only verify -> fp16 argmax
+  tie-flips on the off-template/degenerate tw output (high entropy), NOT a code regression. Live tw
+  per-token/accepted are therefore noisy; use teacher-forced for the cross-domain conclusion.
+  Live tok/s 12-15 (spec) on all; gen on p1 = 15.5 tok/s (matches earlier single-stream spec range).
+
+## Tumwater vs generic drafter: MIXED + VERDICT (2026-11-30)
+Add mixed drafter (tw_train + p0,p2,p3,p4,p5 decoded, 4000 iters) -> draft_mix.gguf.
+FULL teacher-forced per-token matrix (rows=drafter, cols=held-out test decoded region):
+        p1     tw_0   tw_3   tw_7   tw_avg
+  gen   70.37  2.67   2.21   3.20   2.69   (generic, p1 held out)
+  tw     9.60  6.14   3.72   6.09   5.32   (tumwater, tw_0/3/7 held out)
+  dec   72.60  2.72   2.27   2.96   2.65   (all-slice, p1 contaminated)
+  mix   31.41  2.89   3.70   5.63   4.07   (mixed)
+Deltas vs generic (gen):
+  tumwater-pure: tumwater +2.63 pts (2.0x, to still-useless 5.3%); generic -60.77 pts (7.3x worse).
+  mixed:         tumwater +1.38 pts (1.5x); generic -38.96 pts (2.2x worse) -> DOMINATED by gen on generic
+                 and by tw on tumwater. NOT a compromise winner.
+VERDICT: neither tumwater-pure nor mixed justifies the general loss. Keep the GENERIC drafter.
+  KEY UPTAKE: the generic DECODED fine-tune (draft_gen) reaches 70.4% held-out generic decoded (vs the
+  old draft's 39.5% on the same p1 decoded) -> at 70% per-token acceptance the fused-verify fleet math
+  (RESULT-NOTES "acceptance gate" table) gives ~2.3x, so the spec win IS reachable with a decoded-trained
+  generic drafter; a tumwater-specific one is unnecessary and harmful.
+  LIMIT: the tumwater corpus is an OFF-CHAT-TEMPLATE flatten (first turns) -> degenerate target output ->
+  every drafter is <=6% in-domain (unlearnable) and live parity drifts on fp16 ties there. A faithful
+  chat-template tumwater corpus is the prerequisite before drawing any real tumwater conclusion.
+LIVE (spec n=200): tok/s 12-15; parity 200/200 on p1 (all drafters) and on a 12.4k generic prompt; tw live
+  parity drifts (30-92/200) drafter-dependently via fp16 near-ties on the degenerate prompt (not a verify bug).
