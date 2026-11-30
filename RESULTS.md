@@ -234,7 +234,33 @@ Four active lanes stay on `encode_step4`: there are no parked rows to remove and
 dense weights are already read once. Further four-lane gains need speculation
 or a different expert/attention kernel, not row selection.
 
-### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
+### N-gram speculation check (2026-11-30)
+
+The engine already has an `ngram_draft` prompt-lookup path behind `INK_SPEC`;
+it drafts up to four tokens from the longest repeated suffix and verifies them
+with one batched prefill. On this M1 it is a loss:
+
+| case | acceptance | baseline decode | `INK_SPEC` decode |
+|---|---:|---:|---:|
+| code prompt, 64 tok | 14/24 drafts | 27.1 t/s | 14.3 t/s |
+| 5.6k prose prompt, 32 tok | 1/7 drafts | 24.2 t/s | 12.0 t/s |
+
+The verifier is the problem. `inkling vcost` at 4k context:
+
+| batched verify | GPU time | decode steps |
+|---|---:|---:|
+| decode step | 36.2 ms | 1.0 |
+| T=1 prefill | 58.0 ms | 1.60 |
+| T=2 | 210.0 ms | 5.81 |
+| T=4 | 287.3 ms | 7.95 |
+| T=16 | 431.2 ms | 11.80 |
+
+A two-token verification costs almost six decode steps, so even the 58%
+acceptance code case cannot pay for itself. Enabling `INK_SPEC` in the fast
+server would make it slower. N-gram speculation needs a custom 2-4 token verify
+kernel (roughly one step per check), not the existing prefill path. Not shipped.
+
+### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
 
 Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The
 integrated `main` is `eb263c0`; the other branches remain separate.
