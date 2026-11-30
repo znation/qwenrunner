@@ -206,3 +206,13 @@ batch state-0 = the raw embedding ([-1.86, -0.28, 0.24]). The two paths' s_off/s
 construction for the same depth-mix differs => different mixed inputs => the whole layer
 diverges. Fix: align layer_b's mix state list (blocks/cur mapping) with layer()'s; validate
 vdiag 1e-3 then check-batch + replay.
+
+## M8-engine: mix PROVEN correct; true locus = layer-1 past-key cache (CORRECTED root cause)
+Two tooling bugs fixed: (1) done-increment missing in layer_b (batch verify ran all 48 layers
+regardless of stop) - the prior "NS 2-vs-5 bank-count root cause" was this artifact; (2) k_mix
+decode dump raced across 768 threads (tid==0 + consecutive sampling). With valid dumps the
+depth-mix is byte-IDENTICAL across decode/batch at EVERY k (S[0]=embedding, alpha match).
+Layer-0 fully matches (FINALHIDDEN rmse 0.00029). Divergence enters at layer 1; the only
+remaining asymmetric input beyond the (proven-identical) mix is the attention past-key cache
+(fp16 ring vs batch swa scratch at p0>0). Next: compare layer-1 attention's prepared query and
+the past-key row alignment (b.sk vs ring) at the first non-block layer.
