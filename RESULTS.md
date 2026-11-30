@@ -189,10 +189,11 @@ matched when the lane's entire cached prompt was a prefix. The new server keeps
 two checkpoints per lane: the shared system-prompt boundary and the end of the
 prompt. The 160 MiB sliding-window ring is shared by `Arc` when a lane copies
 the same checkpoint. A checkpoint is the recurrent conv
-state **and the 1024-key sliding-window ring**; full-attention K/V stays in the
-lane, and the suffix prefill zeroes the full-attention tail and restores the
-ring. The system boundary is found by rendering the leading system/tools/effort
-prompt separately.
+state **and the 1024-key sliding-window ring**. Full-attention K/V for the
+prefix is copied row-for-row from the source lane (SWA slots are skipped), and
+the ring is restored; the suffix prefill overwrites later K/V. The system
+boundary is found by rendering the leading system/tools/effort prompt
+separately.
 
 Measured on this M1, Q2K-Q20, 16k context, same 3.2k-token system prompt:
 
@@ -209,7 +210,31 @@ lanes now produce the same bytes as a cold request. Checkpoints are capped at
 two per lane (the shared system prefix is kept preferentially); a third
 checkpoint would already be 320 MiB/lane of CPU-side ring copies.
 
-### Parallel optimization slices (2026-11-29)
+### Two-row decode and cheaper prefix copies (2026-11-30)
+
+The server now dispatches by active lane count: one lane uses `encode_step_seq`,
+two lanes use a sequence-aware `encode_step2_seqs` (dense weights read once,
+two-row attention and pair-union MoE; the two parked rows are not computed),
+and three/four use `encode_step4`.
+
+Two cached 3.2k-token-context streams, 32 output tokens each, same host:
+
+| path | wall | per-stream decode | aggregate |
+|---|---:|---:|---:|
+| four-row step with two active (`INK_STEP4_TWO=1`) | 6.01 s | 5.9 / 6.8 t/s | 12.7 t/s |
+| two-row step | **4.82 s** | **7.8 / 11.1 t/s** | **18.9 t/s** |
+
+That is **+49% aggregate decode** and **20% less wall time**; cold-vs-cached and
+two-concurrent outputs are byte-identical. A previous two-active run took 79.7 s
+because cross-lane cache reuse copied the entire K/V buffer and zeroed its tail.
+The cache now copies only the full-attention prefix rows and restores the SWA
+ring; lane-1 cached prefill fell from 66 s to ~1 s.
+
+Four active lanes stay on `encode_step4`: there are no parked rows to remove and
+dense weights are already read once. Further four-lane gains need speculation
+or a different expert/attention kernel, not row selection.
+
+### Parallel optimization slices (2026-11-29)### Parallel optimization slices (2026-11-29)
 
 Seven isolated worktrees were run in parallel from baseline `3a39b4e`. The
 integrated `main` is `eb263c0`; the other branches remain separate.
