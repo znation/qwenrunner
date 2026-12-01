@@ -81,7 +81,7 @@ if [ -n "${SPEC_A_B:-}" ]; then
   BIN="${ERISINKY_BIN:-$HOME/opt/erisinky-fork/target/release/inkling}"
   [ -x "$BIN" ] || { echo "spec A/B: erisinky binary not found (build znation/erisinky @m5max)" >&2; exit 1; }
   MODEL="${MODEL:-$HOME/opt/models/Inkling-2-Mini-Q4_K_M.gguf}"
-  DRAFT="${SPEC_DRAFT:-$HOME/opt/erisinky-fork/draft/dspark-Inkling-2-Mini-Q8_0.gguf}"
+  DRAFT="${SPEC_DRAFT:-$HOME/opt/erisinky-fork/draft/draft_twf.gguf}"  # faithful-tumwater drafter (best for tumwater); upstream dspark is untrained
   PROMPT_F="${SPEC_PROMPT:-$ROOT/data/long_prompt.txt}"
   [ -f "$DRAFT" ] || { echo "spec A/B: drafter not found at $DRAFT (download unsloth/Inkling-2-Mini-GGUF dspark-Inkling-2-Mini-Q8_0.gguf)" >&2; exit 1; }
   echo "== dense (single-stream decode) =="
