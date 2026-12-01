@@ -11,7 +11,8 @@
 # Usage: scripts/serve_quad.sh
 #   env: ERISINKY_DIR (default ~/opt/erisinky-latest)
 #        MODEL        (default ~/opt/inkling/Inkling-2-Mini-M1-Q2K-Q20.gguf)
-#        CTX          per-lane context (default 16384)
+#        CTX          per-lane context (default 16384; below the 64k
+#                     tumwater minimum and refused unless ALLOW_SUB64K=1)
 #        HOST PORT ALIAS EFFORT
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -19,6 +20,13 @@ DIR="${ERISINKY_DIR:-$HOME/opt/erisinky-latest}"
 BIN="${ERISINKY_BIN:-$DIR/target/release/inkling}"
 MODEL="${MODEL:-$HOME/opt/inkling/Inkling-2-Mini-M1-Q2K-Q20.gguf}"
 CTX="${CTX:-16384}"
+MIN_CTX="${MIN_CTX:-65536}"
+if [ "$CTX" -lt "$MIN_CTX" ] && [ "${ALLOW_SUB64K:-0}" != "1" ]; then
+  echo "serve_quad: $CTX per lane is below the $MIN_CTX tumwater minimum" >&2
+  echo "serve_quad: erisinky quad cannot serve 4 x 64k; use ./serve.sh" >&2
+  echo "serve_quad: set ALLOW_SUB64K=1 only for non-tumwater experiments" >&2
+  exit 2
+fi
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8090}"
 ALIAS="${ALIAS:-Inkling-2-Mini}"

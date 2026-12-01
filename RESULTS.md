@@ -1,8 +1,44 @@
+## 64k/slot is mandatory; default is now 3 × 64k (2026-11-30)
+
+Tumwater requires **at least 64k context per slot**. Configs with less context
+are no longer candidates, no matter how fast they decode. In particular the
+erisinky four-lane quad path is **4 × 16k** and is excluded from the default.
+
+The fastest measured **total throughput** that meets 64k/slot on this M1 Pro is
+**llama.cpp, 3 slots × 64k, q4_0 KV, ub128**:
+
+| arm | slots × ctx | KV | aggregate | per stream | cold 4k TTFT | warm TTFT |
+|---|---|---:|---:|---:|---:|---:|
+| **default** | **3 × 64k** | **q4_0** | **22.65–23.31 t/s** | **7.50–7.77 t/s** | 48.4-48.6 s (3 at once) | 0.79-0.92 s |
+| 2 slots | 2 × 64k | q8_0 | 19.41 t/s | 9.6 t/s | 165.4 s | 1.03 s |
+| 2 slots | 2 × 64k | q4_0 | 18.66 t/s | 9.3 t/s | 136.1 s | 0.54 s |
+| 1 slot | 1 × 64k | q8_0 | 14.1 t/s | 14.1 t/s | 67 s | 0.34 s |
+
+Rejected by the fit test:
+
+| arm | result |
+|---|---|
+| 3 × 64k, q8_0 KV | Metal OOM during decode |
+| 4 × 64k, q4_0 KV | Metal OOM during decode |
+| 2 × 64k, q8_0 KV, ub128 | Metal OOM at allocation |
+| erisinky quad, 4 × 16k | fast (29-32 t/s aggregate) but **fails the 64k/slot requirement** |
+
+The 3-slot arm used the same `serve.sh` flags now shipped as default:
+`-c 196608 -np 3 -ub 128 -b 2048 -ngl 999 -fa on -ctk q4_0 -ctv q4_0
+-cram 0 -ctxcp 1 --no-cache-idle-slots`. The q4 KV is what makes the third
+64k cache fit; `NP=2 KV=q8_0 UB=64` remains the full-precision fallback.
+
+The earlier six-feature sweep was measured at 4 × 16k. Those numbers remain
+useful as engine experiments, but **none of those configs is eligible for the
+tumwater default** after the 64k/slot requirement. The chosen default is the
+llama.cpp 3 × 64k q4 configuration above.
+
 ## Six-feature M1 optimization sweep (2026-11-30)
 
 Six isolated experiments were implemented in parallel and merged behind
-default-off flags in `erisinky@cf4513b`. The authoritative serial grid found no
-feature that beats the existing default outside noise.
+default-off flags in `erisinky@cf4513b`. The authoritative serial grid on the
+**16k quad shape** found no feature that beats that shape's baseline outside
+noise. This shape is not eligible for tumwater.
 
 Quad decode, four identical 5.6k prompts, 16 greedy tokens, `INK_CHUNK=512`:
 
@@ -39,9 +75,10 @@ Other results:
   176/181 ms pfcheck times are slower than the pair path, so it remains
   `INK_MOE4`-gated.
 
-Conclusion: **the best measured combination is the existing default**. The six
-features are committed and selectable for further kernel work, but none is a
-net decode or prefill win on this M1 Pro.
+Conclusion for the **16k experiment shape**: the existing default was best; the
+six features are committed and selectable for further kernel work, but none is
+a net decode or prefill win on this M1 Pro. That shape is not eligible for
+tumwater; the shipped default is now the 3 × 64k q4 configuration above.
 
 
 ## Correct 64k result on M1 (2026-11-29)
@@ -466,7 +503,7 @@ no `inkling2_loop`; mlx-serve has no support and its MLX 4-bit Inkling build is
 
 ### 64k/slot shape (required)
 
-The target is at least 64k context per slot with 1-2 slots. Every row below was
+The target is at least 64k context per slot with 1-3 slots. Every row below was
 started at `-c NP*65536`, IQ2_XXS, q8/q4 KV as noted, `-cram 0`, `-ctxcp 1`.
 
 | slots × ctx | KV | ub | ncmoe | starts? | warm aggregate | per stream | cold 4k TTFT (2 at once) |
@@ -481,7 +518,7 @@ started at `-c NP*65536`, IQ2_XXS, q8/q4 KV as noted, `-cram 0`, `-ctxcp 1`.
 | 1 × 64k | q8_0 | 128 | 0 | yes | not fleet-benched | — | — |
 
 The warm-prefix TTFTs were 1.03 s (q8/ub64), 0.54 s (q4/ub128) and 1.04 s
-(q8/ub128/ncmoe4) for an identical 4k prompt. The q8 default is 4% faster in
+(q8/ub128/ncmoe4) for an identical 4k prompt. The q8 arm is 4% faster in
 aggregate than q4 and keeps full KV precision; q4 prefills 18% faster because
 ub128 is allowed. q8 at ub128 fails to allocate the graph compute buffer, so
 the 64k shape trades ubatch (prefill) for KV precision and decode.
