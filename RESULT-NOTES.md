@@ -390,3 +390,27 @@ VERDICT (the fleet workload IS tumwater agent turns, not prose):
 - CAVEAT before wiring serve: this is FIRST-TURN (shallow ~9-13k). The fleet decodes at 20-80k depth;
   build the `turn=deep` faithful corpus and train/eval there to confirm the win at fleet depth.
 Committed: fork c8bb63f (render CLI); qwenrunner bf7ea7b (build_tw_corpus.sh, claude_to_fixture.py).
+
+## Depth check: first-turn twf does NOT transfer to fleet depth (2026-11-30)
+Deep faithful corpus (build_tw_corpus.sh turn=deep, n_dec=5000): twd_1..twd_7 (twd_0 dropped: rendered
+prompt exceeded 65536-5000). Decoded at 30-65k depth. Held-out deep teacher-forced per-token:
+  twf (first-turn-trained):  twd_1(48k) 26.26%   twd_3(30k) 9.43%
+  gen (generic):             twd_1      5.38%    twd_3      3.85%
+=> twf still beats gen ~2.4-5x at depth, but DROPS from shallow 46-65% to 9-26%: first-turn training does
+   NOT transfer to 30-65k. Need depth training. IN PROGRESS: draft_twd on twd_2,4,5,6,7 decoded
+   (max-pos 66000, 3000 iters; expensive 65k-context attention), holds out twd_1/twd_3.
+
+## Depth-trained drafter: does NOT recover — depth is an architecture ceiling (2026-11-30)
+draft_twd = twd_2,4,5,6,7 deep decoded (max-pos 66000, 3000 iters, holds out twd_1/twd_3). Held-out deep
+teacher-forced per-token:
+        twd_1(48k)   twd_3(30k)
+  gen     5.38        3.85
+  twf    26.26        9.43    (first-turn-trained)
+  twd    20.99        8.79    (depth-trained)
+=> Depth-training does NOT recover: at 30-48k the draft sits ~9-26% REGARDLESS of training distribution.
+   The shallow result (65%/46% at ~10-13k) is real but does NOT transfer to depth. The collapse is the draft's
+   long-context attention / 3-layer capacity, not corpus fidelity or training.
+FINAL for the fleet (decodes at 40-80k depth): the faithful draft does NOT hold at fleet depth (~10-25% vs
+   the ~0.6 win bar) -> spec will NOT win the deep tumwater fleet with this 3-layer draft. It IS a win at
+   short context (<=~13k). Levers: a draft with real long-context (more layers / long-context training at
+   scale), or scope spec to short-context turns only. Depth is the honest ceiling found here.
