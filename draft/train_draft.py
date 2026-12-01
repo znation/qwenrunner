@@ -131,7 +131,7 @@ def read_taps(path):
 
 # ---------------------------------------------------------------- model (P = param dict)
 
-def model(meta_draft, meta_target, draft_gguf, target_gguf):
+def model(meta_draft, meta_target, draft_gguf, target_gguf, unfreeze_mapper=False):
     """Load -> (P: trainable param tree, F: frozen dict)."""
     _, dts = parse_meta(meta_draft)
     _, tts = parse_meta(meta_target)
@@ -166,11 +166,13 @@ def model(meta_draft, meta_target, draft_gguf, target_gguf):
          'emb': A(dequant_q4k(tg, tts['token_embd.weight'][2], tts['token_embd.weight'][1][1], 2304).astype(np.float16))}
     for l in range(3):
         pre = f'blk.{l}.'
-        F[f'cm{l}'] = A(f32(pre + 'ctx_mix.weight'))
-        F[f'cn{l}'] = A(f32(pre + 'ctx_norm.weight'))
-        F[f'kcn{l}'] = A(f32(pre + 'attn_k_ctx_norm.weight'))
-        F[f'kc{l}'] = A(q8(pre + 'attn_k_ctx.weight').astype(np.float16))
-        F[f'vc{l}'] = A(q8(pre + 'attn_v_ctx.weight').astype(np.float16))
+        dst = P if unfreeze_mapper else F
+        dty = np.float32 if unfreeze_mapper else np.float16
+        dst[f'cm{l}'] = A(f32(pre + 'ctx_mix.weight'))
+        dst[f'cn{l}'] = A(f32(pre + 'ctx_norm.weight'))
+        dst[f'kcn{l}'] = A(f32(pre + 'attn_k_ctx_norm.weight'))
+        dst[f'kc{l}'] = A(q8(pre + 'attn_k_ctx.weight').astype(dty))
+        dst[f'vc{l}'] = A(q8(pre + 'attn_v_ctx.weight').astype(dty))
     return P, F
 
 def params_of(P):
@@ -320,13 +322,17 @@ def main():
     ap.add_argument('--chunk', type=int, default=16)
     ap.add_argument('--max-pos', type=int, default=4000, help='max positions per file used for training')
     ap.add_argument('--start-pos', type=int, default=0, help='eval/train skip the first N positions (all files)')
+    ap.add_argument('--unfreeze-mapper', action='store_true', help='train the tap->context-KV mapper (cm/cn/kcn/kc/vc)')
     ap.add_argument('--starts', default='', help='comma list of per-file start positions (overrides --start-pos); aligned to --data order')
     ap.add_argument('--save', default=os.path.join(here, 'draft_retrained.npz'))
     ap.add_argument('--seed', type=int, default=0)
     a = ap.parse_args()
 
     t0 = time.time()
-    P, F = model(a.meta_draft, a.meta_target, a.draft_gguf, a.target_gguf)
+    P, F = model(a.meta_draft, a.meta_target, a.draft_gguf, a.target_gguf, a.unfreeze_mapper)
+    mapper_keys = [f'{q}{l}' for q in ('cm','cn','kcn','kc','vc') for l in range(3)]
+    def build_cache(Parg, taps):
+        return cache({**F, **{k: Parg[k] for k in mapper_keys}}, taps)
     print(f'[draft] weights loaded in {time.time()-t0:.0f}s', flush=True)
     if not a.data:
         a.data = [p for p in ['/tmp/taps_test.bin'] if os.path.exists(p)]
@@ -338,25 +344,27 @@ def main():
         sp = _starts[_fi] if _starts is not None else a.start_pos
         ids, taps = read_taps(p)
         if a.eval:
-            datas.append((p, ids, taps, cache(F, taps[:min(len(ids), a.max_pos)]), sp))
+            datas.append((p, ids, taps, (None if a.unfreeze_mapper else cache(F, taps[:min(len(ids), a.max_pos)])), sp))
         else:
             n = min(len(ids), a.max_pos)
-            datas.append((p, ids[:n], taps[:n], cache(F, taps[:n]), sp))
+            datas.append((p, ids[:n], taps[:n], (None if a.unfreeze_mapper else cache(F, taps[:n])), sp))
         print(f'[draft] {os.path.basename(p)}: {len(datas[-1][1])} positions', flush=True)
 
     if a.eval:
         tot_m = tot_v = 0
         t1 = time.time()
-        for p, ids, taps, (Ks, Vs), sp in datas:
+        for p, ids, taps, cached, sp in datas:
             N = len(ids) - 8
             for w0 in range(sp, N, a.chunk):
                 w1 = min(w0 + a.chunk, N)
+                Ks, Vs = (build_cache(P, taps) if a.unfreeze_mapper else cached)
                 _, m, v = forward(P, F, w0, w1, ids, taps, Ks, Vs, greedy=True)
                 tot_m += m; tot_v += v
         print(f'EVAL acceptance: {tot_m}/{tot_v} = {100.0*tot_m/max(tot_v,1):.2f}%  ({time.time()-t1:.0f}s)', flush=True)
         return
 
     def loss_fn(P_arg, w0, w1, ids, taps, Ks, Vs):
+        if a.unfreeze_mapper: Ks, Vs = build_cache(P_arg, taps)
         return forward(P_arg, F, w0, w1, ids, taps, Ks, Vs, greedy=False)[0]
     lg = mx.value_and_grad(loss_fn, argnums=0)
     lr_sched = opt.linear_schedule(a.lr, a.lr * 0.1, a.iters)
@@ -364,8 +372,9 @@ def main():
     it = 0
     t1 = time.time()
     while it < a.iters:
-        for p, ids, taps, (Ks, Vs), sp in datas:
+        for p, ids, taps, cached, sp in datas:
             N = len(ids) - 8
+            Ks, Vs = (None, None) if a.unfreeze_mapper else cached
             for w0 in range(sp, N, a.chunk):
                 if it >= a.iters: break
                 w1 = min(w0 + a.chunk, N)
@@ -387,7 +396,8 @@ def main():
                             im = int(mx.any(mx.any(mx.isinf(P[k]))).astype(mx.int32))
                             print(f"  [param] {k}: nan={nm} inf={im} max={float(mx.max(mx.abs(P[k]))):.3e}", flush=True)
                 if it % 25 == 0:
-                    _, m, v = forward(P, F, w0, w1, ids, taps, Ks, Vs, greedy=True)
+                    Ks2, Vs2 = build_cache(P, taps) if a.unfreeze_mapper else (Ks, Vs)
+                    _, m, v = forward(P, F, w0, w1, ids, taps, Ks2, Vs2, greedy=True)
                     print(f'it {it}: loss={float(loss):.3f} acc={100.0*m/max(v,1):.0f}%  ({time.time()-t1:.0f}s)', flush=True)
                 it += 1
         print(f'[draft] epoch done, {it} iters', flush=True)
