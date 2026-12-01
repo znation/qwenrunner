@@ -1,18 +1,44 @@
-## 64k/slot is mandatory; default is now 3 × 64k (2026-11-30)
+## 64k/slot is mandatory; default is 2 × 64k q8 after replay (2026-12-01)
 
 Tumwater requires **at least 64k context per slot**. Configs with less context
 are no longer candidates, no matter how fast they decode. In particular the
 erisinky four-lane quad path is **4 × 16k** and is excluded from the default.
 
-The fastest measured **total throughput** that meets 64k/slot on this M1 Pro is
-**llama.cpp, 3 slots × 64k, q4_0 KV, ub128**:
+### Tumwater replay
+
+Fixture extracted from `~/tumwater/.tumwater/sessions`: 4 sessions, 12 warm
+turns, 4 scored turns, `max_out=128`, median scored prompt 36.3k, cached prefix
+97.5-97.9 %. The full 16-turn replay takes hours at this depth, so the scored
+window was shortened; the first 12 turns still run at real depth.
+
+| arm | sessions | agg out t/s | stream t/s p50 | TTFT p50 | TTFT p90 | turns/min | peak GiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **2 × 64k, q8_0, ub64 (default)** | 2 | **4.00** | **7.54** | 46.4 s | 54.7 s | **2.21** | **14.2** |
+| 3 × 64k, q4_0, ub128 | 3 | 3.44 | 1.96 | 35.9 s | 66.3 s | 2.12 | 15.1 |
+
+The 3-slot arm has lower TTFT because one more request runs concurrently, but
+its decode collapses at 36k depth: peak wired+compressed memory is 15.1 GiB on
+a 16 GB machine, leaving no headroom. On turns/min and total output the 2-slot
+q8 arm wins even with one fewer resident session. Full summaries and per-turn
+records: `results/tumwater_replay_default.jsonl`.
+
+A four-session replay against the 3-slot server was aborted after 13 minutes:
+the fourth session repeatedly evicted the others' cached prefixes and was not a
+usable throughput measurement. The replay used three sessions because that is
+the 3-slot server's max residency; the 4-session fleet cannot be resident at
+64k/slot on this machine.
+
+### Warm 4k shallow reference
 
 | arm | slots × ctx | KV | aggregate | per stream | cold 4k TTFT | warm TTFT |
 |---|---|---:|---:|---:|---:|---:|
-| **default** | **3 × 64k** | **q4_0** | **22.65–23.31 t/s** | **7.50–7.77 t/s** | 48.4-48.6 s (3 at once) | 0.79-0.92 s |
-| 2 slots | 2 × 64k | q8_0 | 19.41 t/s | 9.6 t/s | 165.4 s | 1.03 s |
+| 3 slots | 3 × 64k | q4_0 | 22.65–23.31 t/s | 7.50–7.77 t/s | 48.4-48.6 s (3 at once) | 0.79-0.92 s |
+| **2 slots (default)** | **2 × 64k** | **q8_0** | **19.41 t/s** | **9.6 t/s** | 165.4 s | 1.03 s |
 | 2 slots | 2 × 64k | q4_0 | 18.66 t/s | 9.3 t/s | 136.1 s | 0.54 s |
 | 1 slot | 1 × 64k | q8_0 | 14.1 t/s | 14.1 t/s | 67 s | 0.34 s |
+
+The 3-slot shallow number is why the first selection was wrong: it benches
+faster when every prompt is 4k, then loses badly when prompts reach 36k.
 
 Rejected by the fit test:
 
@@ -23,15 +49,14 @@ Rejected by the fit test:
 | 2 × 64k, q8_0 KV, ub128 | Metal OOM at allocation |
 | erisinky quad, 4 × 16k | fast (29-32 t/s aggregate) but **fails the 64k/slot requirement** |
 
-The 3-slot arm used the same `serve.sh` flags now shipped as default:
-`-c 196608 -np 3 -ub 128 -b 2048 -ngl 999 -fa on -ctk q4_0 -ctv q4_0
--cram 0 -ctxcp 1 --no-cache-idle-slots`. The q4 KV is what makes the third
-64k cache fit; `NP=2 KV=q8_0 UB=64` remains the full-precision fallback.
+The shipped default is the 2-slot flags:
+`-c 131072 -np 2 -ub 64 -b 2048 -ngl 999 -fa on -ctk q8_0 -ctv q8_0
+-cram 0 -ctxcp 1 --no-cache-idle-slots`. The 3-slot experiment uses
+`NP=3 KV=q4_0 UB=128`.
 
 The earlier six-feature sweep was measured at 4 × 16k. Those numbers remain
 useful as engine experiments, but **none of those configs is eligible for the
-tumwater default** after the 64k/slot requirement. The chosen default is the
-llama.cpp 3 × 64k q4 configuration above.
+tumwater default** after the 64k/slot requirement.
 
 ## Six-feature M1 optimization sweep (2026-11-30)
 

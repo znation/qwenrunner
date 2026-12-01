@@ -6,17 +6,21 @@ unified memory, 16-core GPU**.
 **Tumwater requirement: every slot must have at least 64k context.** Configs
 below that are not candidates, regardless of throughput.
 
-The fastest measured **total throughput** that satisfies 64k/slot on this
-machine is **llama.cpp with three 64k slots, q4_0 KV, ubatch 128**:
-**22.7–23.3 t/s aggregate, 7.5–7.8 t/s per stream** (warm; cold 4k TTFT ~48 s for three
-at once). This is the default `serve.sh`.
+The fastest measured total throughput under the **tumwater replay** that
+satisfies 64k/slot is **llama.cpp with two 64k slots, q8_0 KV, ubatch 64**:
+**4.00 output t/s aggregate, 7.54 t/s per stream, 2.21 turns/min**, at a
+36k-token median prompt (TTFT p50 46.4 s, peak wired+compressed 14.2 GiB).
+This is the default `serve.sh`.
+
+A three-slot 64k q4_0 config has more lanes but loses at depth: **3.44 output
+t/s, 1.96 t/s per stream, 2.12 turns/min**, peak 15.1 GiB. The third cache
+leaves no memory headroom. Four 64k slots and three q8 slots both OOM.
 
 Two paths remain available, but only one is a 64k tumwater config:
 
 * **llama.cpp (Metal)**, pinned source build, UD-IQ2_XXS weights (7.89 GiB).
-  Default: **3 × 64k, q4_0 KV, ub128**, OpenAI-compatible. Two 64k slots with
-  q8_0 KV are available when KV precision matters more than aggregate
-  throughput; one 64k slot is the fastest single stream.
+  Default: **2 × 64k, q8_0 KV, ub64**, OpenAI-compatible. One slot is the
+  fastest single stream; three q4 slots are an experiment.
 * **erisinky**, Rust + Metal from `znation/erisinky@m1-latest`. Its single
   stream at 64k is faster than llama.cpp (**16.9 vs 14.1 t/s**), but its
   parallel server is four lanes at **16k each**, so **erisinky quad is not a
@@ -30,31 +34,31 @@ Mini is a 26.4B/5.4B-active looped MoE; at IQ2_XXS it is **7.89 GiB**.
 
 ## Result
 
-Every row below has **at least 64k context per slot**. Measured one engine at a
-time with `scripts/openai_stream_bench.py` at warm 4k depth; full method in
-[`RESULTS.md`](RESULTS.md), "64k/slot required".
+### Tumwater replay (36k median prompt, 12 warm + 4 scored turns, cap 128)
 
-| shape | decode per stream | aggregate | cold 4k TTFT | warm TTFT |
-|---|---:|---:|---:|---:|
-| **3 × 64k, q4 KV, ub128 (default)** | **7.5–7.8 t/s** | **22.7–23.3 t/s** | ~48 s (3 at once) | 0.8 s |
-| 2 × 64k, q8 KV, ub64 (`NP=2 KV=q8_0 UB=64`) | 9.6 t/s | 19.4 t/s | 165 s (2 at once) | 1.03 s |
-| 2 × 64k, q4 KV, ub128 (`NP=2 KV=q4_0`) | 9.3 t/s | 18.7 t/s | 136 s (2 at once) | 0.54 s |
-| 2 × 64k, Q2_K_XL, q4 KV, ub128 (`QUALITY=1`) | 9.1 t/s | 18.4 t/s | 146 s (2 at once) | 0.60 s |
-| 1 × 64k, q8 KV, ub128 (`NP=1`) | **14.1 t/s** | 14.1 t/s | 67 s | 0.34 s |
+| arm | sessions | agg out t/s | stream t/s p50 | TTFT p50 | turns/min | peak GiB |
+|---|---:|---:|---:|---:|---:|---:|
+| **2 × 64k, q8 KV (default)** | 2 | **4.00** | **7.54** | 46.4 s | **2.21** | 14.2 |
+| 3 × 64k, q4 KV | 3 | 3.44 | 1.96 | 35.9 s | 2.12 | 15.1 |
 
-Rejected for the 64k requirement or memory:
+Both arms used the same 4-session tumwater fixture; the session count is the
+server's resident-slot count. The 2-slot arm wins total output, per-stream
+decode, turns/min, and memory. The replay was shortened (4 scored turns,
+`max_out=128`) because the full 16-turn arm takes hours at 36k depth.
 
-| shape | result |
-|---|---|
-| 3 × 64k, q8 KV | OOM (`Insufficient Memory`) |
-| 4 × 64k, q4 KV | OOM |
-| erisinky quad, 4 × 16k | fast but **16k/slot**, not eligible |
-| erisinky duo, 2 × 64k KV8 | capacity fits, but no 64k server; deep-prefill test OOMed at chunk 4096 |
+### Warm 4k shallow reference
 
-The default is deliberately the **aggregate** winner, not the single-stream
-winner. Use `NP=1` when first-token latency or per-stream speed matters more
-than fleet throughput. Three q4 slots are the largest 64k configuration that
-fits; q4 KV is the tradeoff that makes the third slot fit.
+| shape | decode per stream | aggregate | cold 4k TTFT |
+|---|---:|---:|---:|
+| 2 × 64k, q8 KV, ub64 (`NP=2`, default) | 9.6 t/s | 19.4 t/s | 165 s |
+| 3 × 64k, q4 KV, ub128 (`NP=3`) | 7.5–7.8 t/s | 22.7–23.3 t/s | ~48 s |
+| 2 × 64k, q4 KV, ub128 | 9.3 t/s | 18.7 t/s | 136 s |
+| 1 × 64k, q8 KV, ub128 (`NP=1`) | **14.1 t/s** | 14.1 t/s | 67 s |
+
+The 3-slot arm is faster only at shallow depth. It is not the default.
+Rejected by the 64k fit test: 3 × 64k q8, 4 × 64k q4, and 2 × 64k q8 at ub128
+(all Metal OOM). Erisinky quad is fast (29–32 t/s) but is 4 × 16k, so it fails
+the requirement.
 
 Single-stream microbenchmark at shallow depth, same model: **15.9 t/s** at
 depth 0, 14.8 at 4k, 13.1 at 8k; prefill 126 t/s at 512 tokens, 94 t/s at 8k.
@@ -107,9 +111,9 @@ scripts/quantize_inkling_m1.sh
 ### 3. Serve
 
 ```bash
-./serve.sh                       # 3 slots x 64k, q4 KV, :8090 (default)
-NP=2 KV=q8_0 UB=64 ./serve.sh    # 2 slots x 64k, q8 KV
-NP=1 ./serve.sh                  # 1 slot x 64k, fastest single stream
+./serve.sh                       # 2 slots x 64k, q8 KV, :8090 (default)
+NP=3 KV=q4_0 UB=128 ./serve.sh   # 3 slots x 64k, faster shallow only
+NP=1 KV=q8_0 UB=64 ./serve.sh    # 1 slot x 64k, fastest single stream
 CTX=32768 ./serve.sh             # refused: under the 64k tumwater minimum
 ```
 
@@ -154,9 +158,9 @@ single-stream output when the prompts match.
 |---|---|---|
 | engine | **llama.cpp** pinned `4af4bb6`, M1 matvec constants | only tested engine with an OpenAI server that fits **three** 64k slots. Strata SQ-10 clamps to 12k; erisinky's single 64k stream is faster (16.9 t/s) but its parallel server is 16k/lane, and 2×64k needs KV8 with no server; LAMQ OOMs at 8k |
 | weights | **UD-IQ2_XXS, 7.89 GiB** | Q2_K_XL (8.50 GiB) measures the same decode at 4×16k (15.55 vs 15.87 t/s) and has better Unsloth KLD (0.0595 vs 0.0726) / top-1 (91.6% vs 90.6%). At 2×64k it starts with q8 KV but OOMs during two concurrent 4k prefills; with q4 KV + ub128 it runs at 18.4 t/s aggregate (5% below IQ2) and prefills 12% faster. IQ1_S saves only 0.25 GiB |
-| slots × context | **3 × 65536** | aggregate default: 22.7–23.3 t/s (7.5–7.8 per stream). Two q8 slots reach 19.4; one reaches 14.1. Four 64k slots OOM; three q8 slots OOM |
-| ubatch | **128** (default) | q4 KV lets all three 64k slots fit at ub128. q8 KV needs ub64 and is limited to two slots |
-| KV type | **q4_0** | the third 64k slot only fits with q4 KV. Use `NP=2 KV=q8_0 UB=64` when full precision matters more than aggregate throughput |
+| slots × context | **2 × 65536** | tumwater default: 4.00 output t/s, 7.54 per stream, 2.21 turns/min, peak 14.2 GiB. Three q4 slots are faster shallow but 3.44/1.96 at depth. Four 64k slots OOM; three q8 slots OOM |
+| ubatch | **64** (default) | required for two 64k q8 slots. The 3-slot q4 experiment uses ub128 |
+| KV type | **q8_0** | full-precision KV, two slots. q4_0 allows a third slot but replay throughput collapses at 36k depth |
 | flash attention | **on** | required for the quantized KV cache |
 | prompt cache | `-cram 0 --no-cache-idle-slots` | on 16 GB the 8 GiB default competes with the weights. Idle slots keep their KV in place instead of snapshotting to RAM and dropping it |
 | checkpoints | `-ctxcp 1` | the default 32 multiplies SWA state per slot |
@@ -183,7 +187,7 @@ because of context or correctness.
 
 | engine | best per-stream | context | result |
 |---|---:|---|---|
-| **llama.cpp IQ2_XXS (default)** | **22.7–23.3 t/s aggregate** (7.5–7.8 per stream) | 64k | correct, ships |
+| **llama.cpp IQ2_XXS (default)** | **4.00 t/s aggregate replay** (7.54 per stream) | 64k | correct, ships |
 | Strata 0.1.67, native SQ-10, DSpark | **19.9 t/s** | **12,288 max** | engine auto-clamps 64k to 12,288 with q4 KV and one slot (3,776 with int8/two slots); SQ-10 weights are 9.75 GiB and 64k KV is 2.8 GiB, over the 11.84 GiB working set. Its GGUF path allocates a 15 GiB arena for IQ2 and OOMs |
 | erisinky (Rust + Metal, m1-latest) | **17.1 t/s at 64k** | 64k | correct after the 2026-11-29 decode-step fix, attention split fix, snapshot restore (0.51 s), optional pass-3 mask, and duo union MoE; 27.5 t/s short, 23.6 at 5.6k. Duo: 29.4 aggregate at 2×32k; 2×64k fp16 OOMs, and the KV8 variant fits capacity but has no 64k server. m1-latest's legacy multistream/offload lib is feature-gated off. |
 | LAMQ 8.9 GB + DSpark | 16.1 t/s short, 2.4 at 4k | OOM at 8k | one request at a time, no long prompt |
@@ -207,7 +211,7 @@ Checked against this server (`scripts/toolcall_smoke.py`):
 |---|---|
 | tool calls | streamed `delta.tool_calls`; parallel calls work; `finish_reason: tool_calls` |
 | reasoning | separate `reasoning_content`, never inline `think` |
-| context | 64k per conversation at the default shape |
+| context | 64k per slot, 2 slots by default |
 | input | text. Inkling is multimodal, but the 0.64 GB mmproj is not loaded by default on a 16 GB machine |
 
 ## Measured
@@ -221,14 +225,14 @@ fixture is not on this machine. Full table and caveats in
 |---|---|
 | decode, 1 stream, 0 / 4k / 8k depth | 15.87 / 14.80 / 13.08 t/s |
 | decode, 1 × 64k stream, wire, 4k depth | **14.1 t/s** (15.3 engine timing) |
-| decode, 3 × 64k streams, warm prefix (default) | **22.7–23.3 t/s aggregate, 7.5–7.8 per stream** |
+| decode, 3 × 64k streams, warm 4k (experiment) | 22.7–23.3 t/s aggregate, 7.5–7.8 per stream |
 | decode, 2 × 64k streams, warm prefix | 19.4 t/s aggregate, 9.6 per stream |
 | prefill, pp512 / pp2048 / pp8192 (ub512) | 125.6 / 106.5 / 94.0 t/s |
-| TTFT, 4k cold / cached, 3×64k default | ~48 s (3 at once) / 0.8 s |
+| TTFT, replay 36k median, 2×64k default | 46.4 s p50 / 54.7 s p90 |
 | TTFT, 4k cold / cached, 1×64k | 67 s / 0.34 s |
 | TTFT, 4k cold / cached, 2×64k | 165 s / 1.03 s |
 | 62,970-token prompt, 2×64k q8 ub64 | **1570.6 s cold / 2.02 s cached**, no OOM |
-| memory | 7.89 GiB weights + ~1 GiB compute + 1 × ~1.1 GiB q8 KV at 64k; the 3-slot q4 default uses ~1.6 GiB of KV |
+| memory | 7.89 GiB weights + ~1 GiB compute + 1 × ~1.1 GiB q8 KV at 64k; the 3-slot q4 experiment uses ~1.6 GiB of KV |
 
 ## Harnesses
 
@@ -262,10 +266,10 @@ GGML_METAL_PATH_RESOURCES=$HOME/opt/llama-cpp/build/bin \
   (26 min)**. The same prompt again took 2.02 s from the prefix cache. This is
   the dominant cost for long sessions; three q4 slots add concurrency, not
   prefill throughput.
-* **The default is 3 × 64k, q4 KV.** Four 64k slots OOM; three q8 slots OOM.
-  Ersinky has a faster single 64k stream and a faster four-lane path, but not
-  four lanes at 64k, so it does not displace the llama.cpp default for
-  tumwater. 3 × 64k is the practical throughput ceiling.
+* **The default is 2 × 64k, q8 KV.** Three q4 slots are faster at shallow
+  depth but lose at 36k replay depth and use almost all 16 GB. Four 64k slots
+  and three q8 slots OOM. Erisinky has a faster single 64k stream and a faster
+  four-lane path, but not four lanes at 64k.
 * **No quality evaluation was run.** The quant comparison uses Unsloth's
   published KLD/top-1 table, not task scores on this machine.
 * **The host was not quiet.** Other user apps were running; runs were

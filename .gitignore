@@ -11,3 +11,6 @@ logs/turn_loop.jsonl
 
 # Benchmark run logs and server logs (results/replay.jsonl is the record).
 logs/
+
+# Generated tumwater replay fixture (contains recorded sessions)
+data/tumwater_replay.json
