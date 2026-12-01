@@ -357,3 +357,36 @@ VERDICT: neither tumwater-pure nor mixed justifies the general loss. Keep the GE
   chat-template tumwater corpus is the prerequisite before drawing any real tumwater conclusion.
 LIVE (spec n=200): tok/s 12-15; parity 200/200 on p1 (all drafters) and on a 12.4k generic prompt; tw live
   parity drifts (30-92/200) drafter-dependently via fp16 near-ties on the degenerate prompt (not a verify bug).
+
+## Faithful chat-template corpus: tumwater becomes LEARNABLE (2026-11-30)
+Root fix: render turns through the model's exact chat template (server::render; new `inkling render -f req.json`)
+instead of `flatten`. New tooling: build_tw_corpus.sh (fixture -> render -> tapsdump; turn=first|deep),
+claude_to_fixture.py (~/.claude JSONL -> fixture), ~/.pi/agent/sessions reusable via replay --store.
+Faithful first-turn corpus twf_0..twf_7 (decoded first_lens 7643-12966). Proof on the SAME selfcheck turn:
+  flatten tw_0 -> faithful tw2_0: gen 2.67->4.21, tw 6.14->9.77, dec 2.72->3.96 (+~1.6x).
+Faithful-trained drafter (draft_twf, twf_1,2,4,5,6; holds out twf_0,twf_3):
+  teacher-forced per-token, rows=drafter, cols=held-out decoded region:
+        p1      twf_0   twf_3
+  gen   70.37   4.21    4.07
+  twf    7.30   65.17   45.72   <-- faithful tumwater is now learned to 46-65% (was 6% on flatten!)
+  tw     9.60   9.77    -       (flatten-trained, cross-dist on faithful)
+=> Off-template flatten was THE blocker for tumwater: on-template in-domain jumps 6%->46-65%, ~generic parity.
+   Pure-tumwater still regresses generic p1 70.4->7.3 (domain specialization tradeoff unchanged).
+   NEXT (running): faithful MIXED (twf_train + p0,p2,p3,p4,p5) -> draft_mixf: can it hold generic ~high AND
+   lift tumwater 40-60%? If yes it dominates generic for a dual-workload fleet (the flatten-mix could not).
+
+## Faithful-mixed + FINAL verdict (corrected for the fleet's real workload) (2026-11-30)
+draft_mixf = twf_1,2,4,5,6 + p0,p2,p3,p4,p5 decoded. Teacher-forced per-token (held-out):
+        p1      twf_0   twf_3   mean
+  gen   70.37   4.21    4.07    26.2
+  twf    7.30   65.17   45.72   39.4
+  mixf  38.61   38.80   32.38   36.6
+VERDICT (the fleet workload IS tumwater agent turns, not prose):
+- FAITHFUL corpus is the unlock: in-domain tumwater 6% -> 46-65% (twf), near generic parity.
+- For a pure-tumwater fleet the FAITHFUL-TUMWATER drafter (twf: 65/46, mean 55%) is the RIGHT choice:
+  it sits AT the ~0.6 spec win bar on the REAL workload vs generic's ~4%. The generic p1 regression
+  (70->7) is IRRELEVANT to the tumwater fleet (it does not serve prose).
+- Mixed (mixf) dilutes both (38/35), does NOT dominate -> unnecessary for a tumwater-only fleet.
+- CAVEAT before wiring serve: this is FIRST-TURN (shallow ~9-13k). The fleet decodes at 20-80k depth;
+  build the `turn=deep` faithful corpus and train/eval there to confirm the win at fleet depth.
+Committed: fork c8bb63f (render CLI); qwenrunner bf7ea7b (build_tw_corpus.sh, claude_to_fixture.py).
