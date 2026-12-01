@@ -31,8 +31,24 @@ NAME = {
     'mask': 'mask_embd.weight', 'markov_ctx_mix': 'markov_ctx_mix.weight',
     'markov_ctx_norm': 'markov_ctx_norm.weight', 'w1': 'markov_w1.weight',
     'w2': 'markov_w2.weight', 'joint': 'joint_proj.weight',
+    'cm0': 'blk.0.ctx_mix.weight',
+    'cn0': 'blk.0.ctx_norm.weight',
+    'kcn0': 'blk.0.attn_k_ctx_norm.weight',
+    'kc0': 'blk.0.attn_k_ctx.weight',
+    'vc0': 'blk.0.attn_v_ctx.weight',
+    'cm1': 'blk.1.ctx_mix.weight',
+    'cn1': 'blk.1.ctx_norm.weight',
+    'kcn1': 'blk.1.attn_k_ctx_norm.weight',
+    'kc1': 'blk.1.attn_k_ctx.weight',
+    'vc1': 'blk.1.attn_v_ctx.weight',
+    'cm2': 'blk.2.ctx_mix.weight',
+    'cn2': 'blk.2.ctx_norm.weight',
+    'kcn2': 'blk.2.attn_k_ctx_norm.weight',
+    'kc2': 'blk.2.attn_k_ctx.weight',
+    'vc2': 'blk.2.attn_v_ctx.weight',
+
 }
-FU8 = ['a', 'f', 'qn', 'kn', 'markov_ctx_mix', 'markov_ctx_norm', 'output_norm', 'token_embd_norm', 'mask']
+FU8 = ['a', 'f', 'qn', 'kn', 'markov_ctx_mix', 'markov_ctx_norm', 'output_norm', 'token_embd_norm', 'mask', 'cm', 'cn', 'kcn']
 Q8 = ['wq', 'wk', 'wv', 'wo', 'wg', 'wu', 'wd']
 BF16 = ['w1', 'w2', 'joint']
 

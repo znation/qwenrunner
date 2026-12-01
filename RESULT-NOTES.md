@@ -414,3 +414,17 @@ FINAL for the fleet (decodes at 40-80k depth): the faithful draft does NOT hold 
    the ~0.6 win bar) -> spec will NOT win the deep tumwater fleet with this 3-layer draft. It IS a win at
    short context (<=~13k). Levers: a draft with real long-context (more layers / long-context training at
    scale), or scope spec to short-context turns only. Depth is the honest ceiling found here.
+
+## Accuracy improvement attempts (2026-12-01): depth-training + mapper-unfreeze — no gain
+Tested the two feasible levers against the depth collapse (all held-out teacher-forced):
+  (a) depth-trained, frozen mapper:  twd   twd_1(48k) 20.99  twd_3(30k) 8.79
+  (b) depth-trained, mapper UNFROZEN (cm/cn/kcn/kc/vc trainable, context cache rebuilt per step):
+      twdm  twd_1 15.26 (WORSE)  twd_3 9.75 (~noise)   [vs first-turn twf 26.26 / 9.43]
+=> Neither helps. The depth ceiling is NOT the tap->KV mapper and NOT the training distribution: with the
+   current 3-layer draft + thin deep corpus (7 files x 5k decoded = 35k positions) nothing lifts depth past
+   ~10-26% (session-dependent: selfcheck 26 / bugfix 9). Shallow faithful accuracy is already good (65%).
+Remaining levers (bigger, uncertain): more draft layers / wider long-context attention (architecture change
+   in draft.rs + kernels), or a much larger, more diverse deep corpus (~/.pi/agent/sessions same format;
+   ~/.claude via claude_to_fixture.py) — current deep corpus is 7 sessions. Depth is capacity/data-bound.
+Tooling: write_gguf.py now writes cm/cn/kcn/kc/vc when the checkpoint has them (needed for any mapper-trained
+   draft; previously silently dropped); train_draft.py --unfreeze-mapper.
