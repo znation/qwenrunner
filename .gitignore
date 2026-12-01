@@ -10,3 +10,4 @@ draft/corpus/tw2_*.bin
 draft/*.npz
 # real session-derived fixtures (private content); regenerate via scripts/tumwater_replay.py extract
 data/tumwater_replay.json
+/logs/
