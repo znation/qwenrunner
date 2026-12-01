@@ -2,3 +2,11 @@ draft/corpus/taps_*.bin
 draft/corpus/p6.txt
 draft/corpus/p7.txt
 draft/draft_retrained.npz
+# tumwater corpus bins + trained checkpoints (multi-GB, reproducible; not for git)
+draft/corpus/tw_*.bin
+draft/corpus/twd_*.bin
+draft/corpus/twf_*.bin
+draft/corpus/tw2_*.bin
+draft/*.npz
+# real session-derived fixtures (private content); regenerate via scripts/tumwater_replay.py extract
+data/tumwater_replay.json
