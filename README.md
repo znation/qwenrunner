@@ -27,6 +27,9 @@ Measured by replaying real tumwater sessions against each engine:
 `scripts/tumwater_replay.py`, 4 sessions at once, 16 scored turns each at
 25-55k tokens of depth. Two reps per arm (Splash's default has three). Full
 table and method in [`RESULTS.md`](RESULTS.md), "Engine shoot-out".
+The Flash-Next row is the measured 4-lane, 128k arm; shipped
+`ENGINE=splash` now defaults to 2 lanes at the model's native 256K
+(`NP=4 CTX=131072` restores the measured arm).
 
 | engine (weights) | turns/min | aggregate out t/s | per-stream t/s | TTFT p50 / p90 |
 |---|---:|---:|---:|---:|
@@ -124,7 +127,9 @@ curl -sL https://github.com/ddalcu/mlx-serve/releases/latest/download/mlx-serve-
 
 ```bash
 ./serve.sh                       # default: Inkling 2 Mini (ErisInky), 4 lanes, :8090
-ENGINE=splash ./serve.sh         # Flash-Next IQ3_S on Splash, :8090
+ENGINE=splash ./serve.sh         # Flash-Next IQ3_S on Splash, 2 lanes x 256K, :8090
+ENGINE=splash NP=4 CTX=131072 ./serve.sh   # the measured 4 lanes x 128K arm
+ENGINE=splash CTX=524288 ./serve.sh        # 2 lanes x 512K; static YaRN 2x rescales positions at every length
 MODEL=mlx-community/Qwen3.8-27B-4bit ./serve.sh   # 27B default (needs ENGINE=splash)
 ENGINE=mlx-serve ./serve.sh      # the older mlx-serve engine (27B, kept runnable)
 ENGINE=inkling ./serve.sh        # Inkling 2 Mini IQ4_NL on llama.cpp (day 0, text-only)
@@ -232,9 +237,10 @@ python3 scripts/turn_loop_bench.py ...          # synthetic N-session loop
 * **No quality comparison between quants.** Affine 4-bit is the default
   because mxfp4 and GGUF bought no speed on Splash, not because they were
   measured worse.
-* **Splash is closed-source** (a Homebrew-distributed binary), with a fixed lane
-  count of 4. More than four concurrent clients queue, and that has not been
-  measured.
+* **Splash is closed-source** (a Homebrew-distributed binary); its lane count
+  is configurable, 1-8 (`--max-concurrent-requests`; the engine's default is 4,
+  and shipped `ENGINE=splash` uses 2 for 256K sessions). More than eight
+  concurrent clients queue, and that has not been measured.
 * **Kapitsa has the best tail latency** (TTFT p90 4.6 s vs Splash's 10-14 s) at
   two-thirds of Splash's throughput. A fleet that cares more about worst-case
   first-token time than turns per minute could prefer it. It is not wired into

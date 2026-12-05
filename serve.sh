@@ -2,8 +2,8 @@
 # serve.sh — serve the tumwater fleet on this M5 Max (default: Inkling 2 Mini
 # on ErisInky; Flash-Next on Splash is ENGINE=splash).
 #
-# The only entry point. OpenAI-compatible on $PORT (8090), 128k context, four
-# concurrent sessions.
+# The only entry point. OpenAI-compatible on $PORT (8090): the default engine
+# runs 128k context in four concurrent sessions; ENGINE=splash runs 2 x 256K.
 #
 # Default is erisinky + Inkling 2 Mini (Q4_K_M) because it measured
 # Flash-Next-equal turns/min at 1/3 the memory with much better TTFT
@@ -36,22 +36,26 @@
 #            125B, original default) | inkling (Inkling 2 on llama.cpp, much
 #            slower, ~39 GiB) | mlx-serve (kept)
 #   MODEL    the weights; per-engine default below
-#   CTX      context per session, tokens (default 131072)
-#   NP       concurrent sessions (default 4 — tumwater's fleet). Splash's lane
-#            count is fixed at 4 by the engine; NP>4 queues there. mlx-serve
-#            takes it as --max-concurrent and sizes its prefix cache from it.
+#   CTX      context per session, tokens (default: splash 262144, others
+#            131072; inkling 81920)
+#   NP       concurrent sessions (default: splash 2, others 4 — tumwater's
+#            fleet). Splash takes it as --max-concurrent-requests (1-8); more
+#            than that queues. mlx-serve takes it as --max-concurrent and sizes
+#            its prefix cache from it.
 #   PORT HOST LOG_DIR
 #   CACHE_MB mlx-serve only: prefix-cache budget (default: NP sessions x 8 GB)
 #   MTP      mlx-serve only: 0 turns speculation off
 #
 #   ./serve.sh                       # Inkling 2 Mini (ErisInky), 4 lanes, :8090
-#   ENGINE=splash ./serve.sh         # Flash-Next IQ3_S on Splash, :8090
+#   ENGINE=splash ./serve.sh         # Flash-Next IQ3_S on Splash, 2 lanes x 256K, :8090
 #   ENGINE=mlx-serve ./serve.sh      # the older 27B engine, cache fixed for NP
 #   ENGINE=inkling ./serve.sh        # Inkling 2 Mini (llama.cpp), 4 slots, :8090
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENGINE="${ENGINE:-erisinky}"
+CTX_SET="${CTX+1}"
+NP_SET="${NP+1}"
 CTX="${CTX:-131072}"
 # Four concurrent sessions: tumwater's fleet runs four role instances against
 # this server, and every engine measured here is at its best with one lane per
@@ -110,18 +114,29 @@ splash)
   # Splash serves Flash-Next, so its primary alias defaults to that (the
   # top-of-file default is Inkling-2-Mini for the erisinky default).
   [ "$ALIAS" = "Inkling-2-Mini" ] && ALIAS=Qwen3.8-Flash-Next
-  if [ "$NP" -gt 4 ]; then
-    echo "serve: note: Splash decodes 4 requests at once; NP=$NP queues the rest" >&2
+  # Default to fewer, deeper sessions: 2 lanes of the model's native 256K
+  # window (no YaRN), for work that needs context over fleet concurrency.
+  # NP=4 CTX=131072 restores the measured 4-lane arm in RESULTS.md.
+  [ -n "$CTX_SET" ] || CTX=262144
+  [ -n "$NP_SET" ] || NP=2
+  if [ "$CTX" -gt 262144 ]; then
+    echo "serve: note: CTX=$CTX exceeds the 262144 native window; Splash enables static YaRN, which rescales positions at every length, so outputs can differ even on short prompts" >&2
+  fi
+  SPLASH_NP="$NP"
+  if [ "$SPLASH_NP" -gt 8 ]; then
+    echo "serve: note: Splash runs at most 8 requests at once; NP=$NP queues the rest" >&2
+    SPLASH_NP=8
   fi
   # --idle-release off: the default unwires the weights after 10 idle minutes,
   #   which makes the next tumwater turn after a quiet spell pay a reload.
-  # --max-context: per conversation; Splash's own default is the model's 256k
-  #   window when memory holds it, which tumwater does not need.
+  # --max-context: per conversation; 256K is the model's native window, so no
+  #   YaRN scaling is applied.
   ARGS=(serve --model "$MODEL" --host "$HOST" --port "$PORT"
         --max-context "$(( CTX / 1024 ))K" --no-webui --idle-release off
+        --max-concurrent-requests "$SPLASH_NP"
         --served-model-name "$ALIAS" --served-model-name "$OLD_ID"
         --served-model-name "$LEGACY_ID" --announce-served-name)
-  echo "serve: splash model=$MODEL ctx=$CTX lanes=4 alias=$ALIAS (+$OLD_ID +$LEGACY_ID)"
+  echo "serve: splash model=$MODEL ctx=$CTX lanes=$SPLASH_NP alias=$ALIAS (+$OLD_ID +$LEGACY_ID)"
   echo "serve: http://$HOST:$PORT/v1  log: $LOG"
   exec "$BIN" "${ARGS[@]}" "$@" > >(tee -a "$LOG") 2>&1
   ;;
