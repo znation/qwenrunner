@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
-# serve.sh — serve the tumwater fleet on this M5 Max (default: Inkling 2 Mini
-# on ErisInky; Flash-Next on Splash is ENGINE=splash).
+# serve.sh — serve the tumwater fleet on this M5 Max. By default it runs two
+# engines on two ports: 4 lanes of Inkling 2 Mini on ErisInky (:8090) beside 1
+# lane of Qwen3.8-Flash-Next on Splash (:8091). ENGINE=erisinky or
+# ENGINE=splash runs either one alone.
 #
-# The only entry point. OpenAI-compatible on $PORT (8090): the default engine
-# runs 128k context in four concurrent sessions; ENGINE=splash runs 2 x 256K.
+# Both engines are OpenAI-compatible; they reject a model id they do not serve,
+# so clients choose the model by base URL: :8090 is Inkling 2 Mini (plus the old
+# 27B ids), :8091 is Qwen3.8-Flash-Next (plus the old 27B ids).
 #
-# Default is erisinky + Inkling 2 Mini (Q4_K_M) because it measured
+# Inkling 2 Mini (Q4_K_M) is the fleet's default model because it measured
 # Flash-Next-equal turns/min at 1/3 the memory with much better TTFT
 # (RESULTS.md, "Inkling 2 Mini day 0"): 17.24 vs 16.6-17.7 turns/min, 30.4 vs
-# 93 GiB, TTFT p90 6.1 vs 20-21 s. The Flash-Next @ Splash setup stays as
-# ENGINE=splash (it out-performs on per-stream decode and quality).
+# 93 GiB, TTFT p90 6.1 vs 20-21 s. Flash-Next is kept beside it for its
+# per-stream decode, 125B-class quality, and vision (Inkling Q4_K_M is
+# text-only). Its measured 4-lane peak is 93 GiB; one lane is lower but
+# unmeasured, and the pair lives near this box's 112 GiB working set.
 #
 # Why Splash was the original default: measured on this machine by replaying
 # real tumwater pi sessions (scripts/tumwater_replay.py: 4 sessions at once,
@@ -31,29 +36,36 @@
 # 128k session, so the other three re-prefill 40-55k tokens every turn.
 #
 # Env (anything unset is derived):
-#   ENGINE   erisinky (default: Inkling 2 Mini on the Rust+Metal fork's
-#            OpenAI server, ~Flash-Next turn rate, ~30 GiB) | splash (Flash-Next
-#            125B, original default) | inkling (Inkling 2 on llama.cpp, much
+#   ENGINE   both (default: ErisInky + Splash on two ports) | erisinky
+#            (Inkling 2 Mini on the Rust+Metal fork's OpenAI server, ~30 GiB) |
+#            splash (Flash-Next 125B) | inkling (Inkling 2 on llama.cpp, much
 #            slower, ~39 GiB) | mlx-serve (kept)
-#   MODEL    the weights; per-engine default below
+#   MODEL    the weights; per-engine default below. ENGINE=both takes
+#            MODEL_ERISINKY / MODEL_SPLASH instead, so one MODEL cannot leak
+#            into the wrong engine.
 #   CTX      context per session, tokens (default: splash 262144, others
-#            131072; inkling 81920)
+#            131072; inkling 81920). In both mode one exported CTX applies to
+#            both engines.
 #   NP       concurrent sessions (default: splash 2, others 4 — tumwater's
-#            fleet). Splash takes it as --max-concurrent-requests (1-8); more
-#            than that queues. mlx-serve takes it as --max-concurrent and sizes
-#            its prefix cache from it.
-#   PORT HOST LOG_DIR
+#            fleet). ENGINE=both pins Splash to 1 lane and leaves ErisInky at 4
+#            unless NP is exported. Splash takes it as
+#            --max-concurrent-requests (1-8); more than that queues. mlx-serve
+#            takes it as --max-concurrent and sizes its prefix cache from it.
+#   PORT     ErisInky (and single-engine) port, default 8090
+#   SPLASH_PORT  Splash port in both mode, default PORT+1 (8091)
+#   HOST LOG_DIR
 #   CACHE_MB mlx-serve only: prefix-cache budget (default: NP sessions x 8 GB)
 #   MTP      mlx-serve only: 0 turns speculation off
 #
-#   ./serve.sh                       # Inkling 2 Mini (ErisInky), 4 lanes, :8090
+#   ./serve.sh                       # both: Inkling 4 lanes :8090 + Flash-Next 1 lane :8091
+#   ENGINE=erisinky ./serve.sh       # Inkling 2 Mini (ErisInky), 4 lanes, :8090
 #   ENGINE=splash ./serve.sh         # Flash-Next IQ3_S on Splash, 2 lanes x 256K, :8090
 #   ENGINE=mlx-serve ./serve.sh      # the older 27B engine, cache fixed for NP
 #   ENGINE=inkling ./serve.sh        # Inkling 2 Mini (llama.cpp), 4 slots, :8090
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ENGINE="${ENGINE:-erisinky}"
+ENGINE="${ENGINE:-both}"
 CTX_SET="${CTX+1}"
 NP_SET="${NP+1}"
 CTX="${CTX:-131072}"
@@ -62,6 +74,7 @@ CTX="${CTX:-131072}"
 # session (fewer lanes queue whole turns behind each other's decode).
 NP="${NP:-4}"
 PORT="${PORT:-8090}"
+SPLASH_PORT="${SPLASH_PORT:-$(( PORT + 1 ))}"
 HOST="${HOST:-127.0.0.1}"
 LOG_DIR="${LOG_DIR:-$ROOT/logs}"
 mkdir -p "$LOG_DIR"
@@ -96,6 +109,43 @@ if [ -n "${SPEC_A_B:-}" ]; then
 fi
 
 case "$ENGINE" in
+both)
+  # Two engines, two ports. Each child re-enters this script with one ENGINE,
+  # so the per-engine models, args, and logs stay in one place. MODEL_ERISINKY
+  # and MODEL_SPLASH are the per-engine overrides; MODEL itself is dropped so a
+  # leftover export cannot point the wrong engine at the wrong weights.
+  echo "serve: both — erisinky :$PORT (Inkling 2 Mini, 4 lanes) + splash :$SPLASH_PORT (Flash-Next, 1 lane)"
+  echo "serve: logs: $LOG_DIR/erisinky.$PORT.log  $LOG_DIR/splash.$SPLASH_PORT.log"
+  ENGINE=erisinky MODEL="${MODEL_ERISINKY:-}" "$0" "$@" &
+  P_ERIS=$!
+  ENGINE=splash PORT="$SPLASH_PORT" NP=1 MODEL="${MODEL_SPLASH:-}" "$0" "$@" &
+  P_SPLASH=$!
+  cleanup() {
+    trap - INT TERM EXIT
+    kill "$P_ERIS" "$P_SPLASH" 2>/dev/null || true
+  }
+  trap cleanup INT TERM EXIT
+  # If either engine fails to start (missing binary, busy port), stop the other
+  # instead of leaving half the fleet up. bash 3.2 (macOS) has no `wait -n`, and
+  # the trap must not reap the children the loop is about to wait on.
+  set +e
+  while :; do
+    if ! kill -0 "$P_ERIS" 2>/dev/null; then
+      wait "$P_ERIS" 2>/dev/null; STATUS=$?
+      break
+    fi
+    if ! kill -0 "$P_SPLASH" 2>/dev/null; then
+      wait "$P_SPLASH" 2>/dev/null; STATUS=$?
+      break
+    fi
+    sleep 1
+  done
+  cleanup
+  wait "$P_ERIS" 2>/dev/null
+  wait "$P_SPLASH" 2>/dev/null
+  exit "$STATUS"
+  ;;
+
 splash)
   BIN="$(command -v splash || true)"
   if [ -z "$BIN" ]; then
@@ -227,7 +277,7 @@ mlx-serve)
   ;;
 
 *)
-  echo "serve: unknown ENGINE=$ENGINE (splash | mlx-serve)" >&2
+  echo "serve: unknown ENGINE=$ENGINE (both | erisinky | splash | inkling | mlx-serve)" >&2
   exit 1
   ;;
 esac

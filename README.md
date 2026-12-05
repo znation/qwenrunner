@@ -2,12 +2,15 @@
 
 A local inference stack on an **Apple M5 Max with 128 GB** of unified memory,
 tuned for one workload: the [tumwater](../tumwater) agent fleet, **four pi
-sessions at once** against one server. The default is **Inkling 2 Mini** on
-[**ErisInky**](https://github.com/znation/erisinky) (a Rust + Metal 4 engine
-that mmaps GGUF directly) — it measured Flash-Next-equal turn throughput at
-1/3 the memory with much better first-token time (RESULTS.md, "Inkling 2 Mini
-day 0"). The earlier default, **Qwen3.8-Flash-Next** on
-[Splash](https://github.com/incoai/splash), stays runnable as `ENGINE=splash`.
+sessions at once** against one server. `./serve.sh` now starts **two engines on
+two ports**: **Inkling 2 Mini** on [**ErisInky**](https://github.com/znation/erisinky)
+(a Rust + Metal 4 engine that mmaps GGUF directly) at :8090 with 4 lanes, and
+**Qwen3.8-Flash-Next** on [Splash](https://github.com/incoai/splash) at :8091
+with 1 lane. Inkling is the fleet default because it measured Flash-Next-equal
+turn throughput at 1/3 the memory with much better first-token time (RESULTS.md,
+"Inkling 2 Mini day 0"); Flash-Next stays up beside it for vision, per-stream
+decode, and 125B-class quality. `ENGINE=erisinky` or `ENGINE=splash` runs either
+one alone.
 
 Inkling 2 Mini (Thinking Machines, 2026-11-20, Apache 2.0) is a 26.4B / ~5.4B
 effective-active looped transformer: 24 physical layers run as 48 layer-visits
@@ -42,11 +45,12 @@ The Flash-Next row is the measured 4-lane, 128k arm; shipped
 | oMLX 0.7.3 (MLX 4-bit + DFlash2) | 6.6 | 26 | 9 | 5.7 / 12.8 s |
 | mlx-serve 26.11.2, as previously shipped (`NP=2` cache budget) | 3.9 | 6 | 18 | 11.5 / 128 s |
 
-**Inkling 2 Mini on ErisInky is now the default** (bolded row), because on the
-same 4-session, 128k replay it beats Flash-Next's turn rate (18.1 vs 16.6-17.7
-turns/min) with 1/3 the memory (30 vs 93 GiB) and TTFT p90 6.0 s instead of
-20-21 s. It trades per-stream decode (25 vs 119) and Flash-Next's 125B-class
-quality for the memory and latency win; Flash-Next remains `ENGINE=splash`.
+**Inkling 2 Mini on ErisInky is the fleet's default model** (bolded row),
+because on the same 4-session, 128k replay it beats Flash-Next's turn rate (18.1
+vs 16.6-17.7 turns/min) with 1/3 the memory (30 vs 93 GiB) and TTFT p90 6.0 s
+instead of 20-21 s. It trades per-stream decode (25 vs 119) and Flash-Next's
+125B-class quality for the memory and latency win. `./serve.sh` keeps both up,
+one lane of Flash-Next on :8091 beside Inkling's four on :8090.
 The `m5max` engine tracks upstream main with the M5 split-K tuning and the
 ported batched-lane OpenAI serve (RESULTS.md).
 
@@ -126,35 +130,38 @@ curl -sL https://github.com/ddalcu/mlx-serve/releases/latest/download/mlx-serve-
 ## Run
 
 ```bash
-./serve.sh                       # default: Inkling 2 Mini (ErisInky), 4 lanes, :8090
+./serve.sh                       # both: Inkling 4 lanes :8090 + Flash-Next 1 lane :8091
+ENGINE=erisinky ./serve.sh       # Inkling 2 Mini (ErisInky), 4 lanes, :8090
 ENGINE=splash ./serve.sh         # Flash-Next IQ3_S on Splash, 2 lanes x 256K, :8090
 ENGINE=splash NP=4 CTX=131072 ./serve.sh   # the measured 4 lanes x 128K arm
 ENGINE=splash CTX=524288 ./serve.sh        # 2 lanes x 512K; static YaRN 2x rescales positions at every length
-MODEL=mlx-community/Qwen3.8-27B-4bit ./serve.sh   # 27B default (needs ENGINE=splash)
+MODEL=mlx-community/Qwen3.8-27B-4bit ENGINE=splash ./serve.sh   # 27B on Splash
 ENGINE=mlx-serve ./serve.sh      # the older mlx-serve engine (27B, kept runnable)
 ENGINE=inkling ./serve.sh        # Inkling 2 Mini IQ4_NL on llama.cpp (day 0, text-only)
 ```
 
-OpenAI-compatible at `http://127.0.0.1:8090/v1`. Logs go to
-`logs/<engine>.8090.log`.
+OpenAI-compatible at `http://127.0.0.1:8090/v1` (Inkling) and
+`http://127.0.0.1:8091/v1` (Flash-Next). Logs go to `logs/<engine>.<port>.log`.
 
-Env: `ENGINE MODEL CTX NP PORT HOST ALIAS LOG_DIR`, plus `CACHE_MB MTP` for
-mlx-serve.
+Env: `ENGINE MODEL CTX NP PORT SPLASH_PORT HOST ALIAS LOG_DIR`, plus
+`MODEL_ERISINKY MODEL_SPLASH` in both mode, and `CACHE_MB MTP` for mlx-serve.
+In both mode, Splash is pinned to 1 lane; an exported `NP` still overrides
+ErisInky's 4. One exported `CTX` applies to both engines.
 
 ## Clients
 
-`pi` and `omp` are pointed at this server from their own configs:
-`~/.pi/agent/models.json` and `~/.omp/agent/models.yml`, provider `qwenrunner`,
-model id `Qwen3.8-27B-MLX-Serve-4bit`. The default engine (ErisInky) announces
-`Inkling-2-Mini` as primary and accepts both old 27B ids; `ENGINE=splash`
-announces `Qwen3.8-Flash-Next` and accepts the same old ids. So switching
-between the two needs **no client change** either way. This matters because
-both engines reject a model name they do not serve.
+`pi` and `omp` are pointed at these servers from their own configs:
+`~/.pi/agent/models.json` and `~/.omp/agent/models.yml`. With the two-port
+default, keep one provider per engine: `http://127.0.0.1:8090/v1` for
+`Inkling-2-Mini` (ErisInky) and `http://127.0.0.1:8091/v1` for
+`Qwen3.8-Flash-Next` (Splash). The ErisInky engine also accepts both old 27B
+ids, and Splash accepts them as aliases too — but the base URL, not the model
+id, selects the engine. This matters because both engines reject a model name
+they do not serve.
 
 Vision differs between the two: the Splash/Flash-Next option runs the mmproj,
-so image and PDF input work there. The default Inkling-2-Mini `Q4_K_M` GGUF is
-**text-only** — an image/PDF turn would error; keep that in mind if the fleet
-sends them to the default engine.
+so image and PDF input work there. The Inkling-2-Mini `Q4_K_M` GGUF on :8090 is
+**text-only** — an image/PDF turn would error, so point those turns at :8091.
 
 The Splash tool-call/reasoning behavior below was checked against Splash with
 the old id (`scripts/toolcall_smoke.py`):
