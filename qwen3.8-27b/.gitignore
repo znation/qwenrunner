@@ -1,0 +1,17 @@
+# Model weights: 9-16 GB each, far over GitHub's 100 MB per-file limit. Fetch
+# them per README "Prerequisites". No trailing slash: these may be symlinks,
+# and `models/` would not match a symlink.
+/models
+
+# Build output and the vendored llama.cpp checkout (has its own .git).
+# Recreate with scripts/build.sh after cloning the pinned revision.
+/build
+/third_party
+
+# Scratch
+__pycache__/
+*.pyc
+*.pyo
+
+# Server and benchmark logs (results/*.jsonl are the records).
+logs/
