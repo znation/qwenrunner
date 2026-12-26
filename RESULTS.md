@@ -1,4 +1,29 @@
-## Default is now Qwen4-35B-A3B, 1 × 128k (2026-12-25)
+## Default is now Qwen4-35B-A3B, 1 × 256k (2026-12-26)
+
+Same model and engine as the 128k runs below, with `-c 262144 -ncmoe 20`. The
+q4_0 cache doubles to 1.8 GiB, so four more layers' experts leave Metal to pay
+for it. AC power, **Low Power Mode off**. Text: *Pride and Prejudice* (174,870
+tokens), then the llama.cpp README slices in `data/`.
+
+| prompt tokens | new tokens | prefill t/s | decode t/s | recall | step time |
+|---:|---:|---:|---:|---:|---:|
+| 7,824 | 7,824 | 72.0 | 15.6 | 1/1 | 113 s |
+| 63,814 | 55,918 | 62.8 | 11.1 | 2/2 | 898 s |
+| 127,816 | 63,916 | 85.2 | 16.1 | 3/3 | 757 s |
+| 191,818 | 63,889 | 57.0 | 12.5 | 4/4 | 1132 s |
+| **257,820** | 65,863 | 42.1 | 12.5 | **5/5** | 1577 s |
+
+Guard: no violation, wired peak 11,430 MiB, swap +0.8 MiB, free memory never
+below 13 %, worst stall 30 ms, 1.3 TB read from the SSD. macOS was quiet (other
+wired memory 1.5-2.2 GiB), so the 4.6 GiB spikes seen below were not exercised.
+
+* **It missed a change of subject.** The last two steps ended with 16k and then
+  82k tokens of llama.cpp documentation, but both times the model described the
+  end of the novel as the latest text. In a 3.7k-token conversation with the same
+  switch it described the documentation correctly. Whether depth, the 65k-token
+  message or its own previous answer is to blame was not isolated.
+
+## Qwen4-35B-A3B at 1 × 128k (2026-12-25)
 
 Unsloth UD-IQ1_M (10.8 GB of weights plus an 11.5 GB n-gram table read from the
 SSD), llama.cpp b13710, `-ub 256`, under `scripts/mac_guard.py` with its default
@@ -11,7 +36,7 @@ number hidden in each part. Records: `results/qwen4_128k.jsonl`.
 | q8_0 in an SSD file | 4 | 126.8k | 236 → 35 | 23.7 → **0.17** | not scored | completed, unusable at depth |
 | q4_0 on Metal | 4 | 95.8k | 194-210 | 26-28 | not scored | guard at ~98k: wired 13,435 MiB |
 | q4_0 on Metal | 12 | 63.8k | 107-130 | 24.4 → 14.6 | 3/3 | guard at ~64k: wired 13,333 MiB |
-| **q4_0 on Metal (default)** | **16** | **126.8k** | 52-185 | 12.6-22.7 | **5/5** | completed |
+| **q4_0 on Metal** | **16** | **126.8k** | 52-185 | 12.6-22.7 | **5/5** | completed |
 
 * **Both guard stops came from macOS.** The server's Metal memory stayed flat;
   wired memory outside it swung between 1.7 and 4.6 GiB, most likely Apple's
