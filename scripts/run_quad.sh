@@ -19,7 +19,7 @@ CTX="${CTX:-16384}"
 MIN_CTX="${MIN_CTX:-65536}"
 if [ "$CTX" -lt "$MIN_CTX" ] && [ "${ALLOW_SUB64K:-0}" != "1" ]; then
   echo "run_quad: $CTX per lane is below the $MIN_CTX tumwater minimum" >&2
-  echo "run_quad: erisinky quad cannot serve 4 x 64k; use ./serve.sh" >&2
+  echo "run_quad: erisinky quad cannot serve 4 x 64k; use ./serve_inkling.sh" >&2
   exit 2
 fi
 TOKENS="${5:-16}"

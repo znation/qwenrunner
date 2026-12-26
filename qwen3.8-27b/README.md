@@ -1,6 +1,6 @@
 # Qwen3.8-27B at 128k on a 16 GB M1 Pro
 
-> **Not this branch's default server.** That is Inkling 2 Mini, in the
+> **Not this branch's default server.** That is Qwen4-35B-A3B, in the
 > [repo root](../README.md). This folder is the earlier (October 2026)
 > Qwen3.8-27B setup for the same Mac. It is self-contained: run every command
 > below from inside `qwen3.8-27b/`. The two servers should not run at once —

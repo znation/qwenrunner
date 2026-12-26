@@ -1,7 +1,93 @@
-# qwenrunner — Inkling 2 Mini, 64k/slot on a 16 GB M1 Pro
+# qwenrunner — Qwen4-35B-A3B at 128k on a 16 GB M1 Pro
 
-A local inference stack for **Inkling 2 Mini** on **this Mac: M1 Pro, 16 GB
-unified memory, 16-core GPU**.
+A local inference stack for **this Mac: M1 Pro, 16 GB unified memory, 16-core
+GPU**. `./serve.sh` runs **Qwen4-35B-A3B with one 128k context** (Unsloth
+UD-IQ1_M, llama.cpp on Metal) under a guard that kills the server before the
+Mac freezes.
+
+| | |
+|---|---|
+| **Qwen4-35B-A3B, 1 × 128k** | `./serve.sh` — the default, this section |
+| Inkling 2 Mini, 2 × 64k | `./serve_inkling.sh` — [the previous default](#inkling-2-mini-64kslot-the-previous-default), below |
+| Qwen3.8-27B, 128k | [`qwen3.8-27b/`](qwen3.8-27b/README.md) — self-contained |
+
+Run one at a time: each needs most of the 16 GB.
+
+## Result
+
+One conversation grown to 126,820 tokens, with a number hidden in each of its
+five parts. Low Power Mode was **off**, on AC power (2026-12-25).
+
+| prompt tokens | prefill t/s | decode t/s | numbers recalled |
+|---:|---:|---:|---:|
+| 7,824 | 52 | 12.6 | 1/1 |
+| 31,813 | 61 | 21.5 | 2/2 |
+| 63,816 | 82 | 22.7 | 3/3 |
+| 95,818 | 185 | 22.1 | 4/4 |
+| 126,820 | 177 | 21.0 | **5/5** |
+
+Each step reads only its new text. The whole climb took 22 minutes; wired memory
+peaked at 12.4 GiB, swap did not grow, and the desktop's worst stall was 29 ms.
+
+**Prefill speed varies.** For the first three steps macOS's own background work
+held about 4 GiB of wired memory; the jump to 185 t/s came when it let go. A
+quiet Mac is not enough by itself, though: a 29,806-token prompt right after a
+start read at 79 t/s. Plan on 60-120 t/s. Other layouts and their failures are in
+[`RESULTS.md`](RESULTS.md).
+
+## Install
+
+llama.cpp's official release (17 MB); Homebrew's 1.2.0 was not tested with these
+flags:
+
+```bash
+mkdir -p ~/opt/llama-cpp-b13710 && cd ~/opt/llama-cpp-b13710
+curl -LO https://github.com/ggml-org/llama.cpp/releases/download/b13710/llama-b13710-bin-macos-arm64.tar.gz
+shasum -a 256 *.tar.gz   # b7230e12bf630c17c6a152aed77c5c9f9e2e154203013c0e54d5c1be7febb55d
+tar xzf llama-b13710-bin-macos-arm64.tar.gz
+```
+
+Weights (22.3 GB, two files), from the root of this checkout:
+
+```bash
+mkdir -p models/Qwen4-35B-A3B-UD-IQ1_M && cd models/Qwen4-35B-A3B-UD-IQ1_M
+for i in 1 2; do
+  curl -L --retry 5 -C - -O "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-0000$i-of-00002.gguf"
+done
+```
+
+## Serve
+
+```bash
+./serve.sh            # 1 x 128k, :8090 (default)
+NP=2 ./serve.sh       # 2 slots sharing the 128k pool
+NCMOE=4 ./serve.sh    # faster, but only survives on a quiet Mac
+```
+
+OpenAI-compatible at `http://127.0.0.1:8090/v1`, model id `Qwen4-35B-A3B`; other
+model ids are accepted too, so existing clients need no edit. The log is
+`logs/llama.8090.log`. All settings are listed at the top of `serve.sh`.
+
+## Caveats
+
+* **One conversation at a time.** With one slot, any other request (another
+  session, or a client asking for a chat title) evicts the conversation, and its
+  next turn is read again from the start. `NP=2` fixes the single side request:
+  at 4.6k tokens the next turn took 2.2 s instead of about a minute. `NP=2` has
+  not been tested at depth; it uses about 0.1-0.3 GiB more.
+* **The tumwater replay was not run on this model.** The switch from Inkling
+  rests on the 128k run above, not on a replay comparison.
+* **Not measured with Low Power Mode on.** Expect lower speeds.
+* **The guard can still stop it** if macOS wires more than about 5 GiB for itself.
+  The most seen here was 4.6 GiB.
+* **IQ1_M is a very small quant.** Unsloth reports 93.4 % accuracy against 95.3 %
+  at full precision, and tool calling 3 points below UD-Q8_K_XL. Neither was
+  measured here; the tool-call checks in `scripts/toolcall_smoke.py` pass.
+
+# Inkling 2 Mini, 64k/slot (the previous default)
+
+The branch default until 2026-12-25, now started with `./serve_inkling.sh`. In
+the rest of this file, "default" means that script's default.
 
 **Tumwater requirement: every slot must have at least 64k context.** Configs
 below that are not candidates, regardless of throughput.
@@ -10,7 +96,7 @@ The fastest measured total throughput under the **tumwater replay** that
 satisfies 64k/slot is **llama.cpp with two 64k slots, q8_0 KV, ubatch 64**:
 **4.00 output t/s aggregate, 7.54 t/s per stream, 2.21 turns/min**, at a
 36k-token median prompt (TTFT p50 46.4 s, peak wired+compressed 14.2 GiB).
-This is the default `serve.sh`.
+This is the default of `serve_inkling.sh`.
 
 A three-slot 64k q4_0 config has more lanes but loses at depth: **3.44 output
 t/s, 1.96 t/s per stream, 2.12 turns/min**, peak 15.1 GiB. The third cache
@@ -111,10 +197,10 @@ scripts/quantize_inkling_m1.sh
 ### 3. Serve
 
 ```bash
-./serve.sh                       # 2 slots x 64k, q8 KV, :8090 (default)
-NP=3 KV=q4_0 UB=128 ./serve.sh   # 3 slots x 64k, faster shallow only
-NP=1 KV=q8_0 UB=64 ./serve.sh    # 1 slot x 64k, fastest single stream
-CTX=32768 ./serve.sh             # refused: under the 64k tumwater minimum
+./serve_inkling.sh                       # 2 slots x 64k, q8 KV, :8090 (default)
+NP=3 KV=q4_0 UB=128 ./serve_inkling.sh   # 3 slots x 64k, faster shallow only
+NP=1 KV=q8_0 UB=64 ./serve_inkling.sh    # 1 slot x 64k, fastest single stream
+CTX=32768 ./serve_inkling.sh             # refused: under the 64k tumwater minimum
 ```
 
 OpenAI-compatible at `http://127.0.0.1:8090/v1`, model id `Inkling-2-Mini`.
@@ -133,7 +219,8 @@ ALLOW_SUB64K=1 scripts/serve_quad.sh    # OpenAI :8090, four 16k lanes
 ```
 
 This path is faster in aggregate (29-32 t/s) but only has **16k per lane**.
-It is excluded from all tumwater comparisons and is not wired into `serve.sh`.
+It is excluded from all tumwater comparisons and is not wired into
+`serve_inkling.sh`.
 
 `POST /v1/chat/completions` (streamed or not), `GET /v1/models`, and
 `/health`. Up to four requests decode together. A request that arrives while

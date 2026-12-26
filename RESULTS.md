@@ -1,3 +1,35 @@
+## Default is now Qwen4-35B-A3B, 1 × 128k (2026-12-25)
+
+Unsloth UD-IQ1_M (10.8 GB of weights plus an 11.5 GB n-gram table read from the
+SSD), llama.cpp b13710, `-ub 256`, under `scripts/mac_guard.py` with its default
+limits. AC power, **Low Power Mode off**. Each arm grows one conversation over
+*Pride and Prejudice* to about 8k, 32k, 64k, 96k and 127k tokens and asks for a
+number hidden in each part. Records: `results/qwen4_128k.jsonl`.
+
+| KV cache | `-ncmoe` | reached | prefill t/s | decode t/s | recall | ended by |
+|---|---:|---:|---:|---:|---:|---|
+| q8_0 in an SSD file | 4 | 126.8k | 236 → 35 | 23.7 → **0.17** | not scored | completed, unusable at depth |
+| q4_0 on Metal | 4 | 95.8k | 194-210 | 26-28 | not scored | guard at ~98k: wired 13,435 MiB |
+| q4_0 on Metal | 12 | 63.8k | 107-130 | 24.4 → 14.6 | 3/3 | guard at ~64k: wired 13,333 MiB |
+| **q4_0 on Metal (default)** | **16** | **126.8k** | 52-185 | 12.6-22.7 | **5/5** | completed |
+
+* **Both guard stops came from macOS.** The server's Metal memory stayed flat;
+  wired memory outside it swung between 1.7 and 4.6 GiB, most likely Apple's
+  on-device AI services. `-ncmoe 16` holds about 8 GiB on Metal, which leaves
+  room for that.
+* **The arms did not run under equal conditions.** The `-ncmoe 4` arm ran while
+  macOS was mostly quiet, 12 and 16 while it was busy, so the speeds do not
+  isolate the cost of `-ncmoe`.
+* **KV in an SSD file (`--kv-offload-dir`) thrashes at depth:** 513 GB read over
+  the run, and 0.17 t/s decode at 127k.
+* **A fresh start reads slowly even on a quiet Mac:** 29,806 tokens at 79 t/s,
+  between 49 and 117 t/s along the way.
+* **Recall was not scored in the first two arms** because the question was badly
+  worded; it was fixed before the last two.
+* **Two slots need `-sps 0.5`.** At llama.cpp's default 0.1, a 35-token side
+  request matched the long conversation's slot on template text alone (0.457) and
+  evicted it.
+
 ## 64k/slot is mandatory; default is 2 × 64k q8 after replay (2026-12-01)
 
 Tumwater requires **at least 64k context per slot**. Configs with less context
