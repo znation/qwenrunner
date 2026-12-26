@@ -17,11 +17,31 @@ Guard: no violation, wired peak 11,430 MiB, swap +0.8 MiB, free memory never
 below 13 %, worst stall 30 ms, 1.3 TB read from the SSD. macOS was quiet (other
 wired memory 1.5-2.2 GiB), so the 4.6 GiB spikes seen below were not exercised.
 
-* **It missed a change of subject.** The last two steps ended with 16k and then
-  82k tokens of llama.cpp documentation, but both times the model described the
-  end of the novel as the latest text. In a 3.7k-token conversation with the same
-  switch it described the documentation correctly. Whether depth, the 65k-token
-  message or its own previous answer is to blame was not isolated.
+### Following a change of subject
+
+In the climb above, the text switches from the novel to llama.cpp documentation
+16k tokens before the end of the 4th message, and the 5th is all documentation.
+Asked to describe the latest text, the model described the end of the novel both
+times. That was one answer per step at temperature 0, so the switch was repeated
+with 5 or 14 independent answers per case, most of them at temperature 1.0.
+Records: `results/qwen4_topic_switch.jsonl`.
+
+| last message | prompt tokens | right |
+|---|---:|---:|
+| 36k novel, then 16k docs | 60,752 | 5/5 |
+| 47k novel, then 16k docs, after three short turns | 72,203 | 5/5 (one also named the novel) |
+| **the same message, in the climb** | **191,818** | **0/5** |
+| 66k docs | 126,676 | 13/14 |
+| 66k docs, after a wrong answer was inserted | 126,699 | 12/14 |
+| 66k docs, in the climb (after its own wrong answer) | 257,820 | 13/14 |
+
+* **The miss at 192k comes with depth.** The same message with the same number of
+  turns before it was understood at 72k. The deep conversation also holds more of
+  the novel, and that was not separated from depth. Nothing between 72k and 192k
+  was tested, so the 128k setup is not cleared of this.
+* **The miss at 258k was mostly a repeated mistake.** All four misses on the
+  all-docs message repeat the model's previous answer, three of them at
+  temperature 0. `serve.sh` defaults to 1.0.
 
 ## Qwen4-35B-A3B at 1 × 128k (2026-12-25)
 

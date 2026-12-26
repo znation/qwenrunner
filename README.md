@@ -70,11 +70,12 @@ model ids are accepted too, so existing clients need no edit. The log is
 
 ## Caveats
 
-* **Finding facts works at 258k; following a change of subject may not.** The
-  model returned all five hidden numbers, but when asked to describe the latest
-  text it described the novel, although the last 82k tokens were llama.cpp
-  documentation. It got the same switch right in a 3.7k-token conversation. Not
-  checked at 128k.
+* **Deep in a conversation it can miss a change of subject near the end of a long
+  message.** One message held 47k tokens of a novel, then 16k of llama.cpp
+  documentation. Asked for the latest text at 192k, the model described the novel
+  in 5 of 5 answers; the same message at 72k was understood. Depths between the
+  two were not tested. When the whole message was documentation it was right 13
+  of 14 times, at 127k and at 258k alike. It found all five hidden numbers at 258k.
 * **One conversation at a time.** With one slot, any other request (another
   session, or a client asking for a chat title) evicts the conversation, and its
   next turn is read again from the start. `NP=2` fixes the single side request:
