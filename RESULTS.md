@@ -1,4 +1,12 @@
-## Default is now Qwen4-35B-A3B, 1 × 256k (2026-12-26)
+## Default is back to 1 × 128k (2026-12-27)
+
+`serve.sh` again starts `-c 131072 -ncmoe 16`, the layout measured under "1 ×
+128k" below. It decodes at about 21 t/s at full depth against 12.5 t/s for 256k,
+and reads faster. It does not avoid the late subject-change miss described in the
+next section, which starts below 128k. 256k stays available as
+`CTX=262144 NCMOE=20 ./serve.sh`.
+
+## Qwen4-35B-A3B at 1 × 256k (2026-12-26)
 
 Same model and engine as the 128k runs below, with `-c 262144 -ncmoe 20`. The
 q4_0 cache doubles to 1.8 GiB, so four more layers' experts leave Metal to pay
@@ -23,22 +31,27 @@ In the climb above, the text switches from the novel to llama.cpp documentation
 16k tokens before the end of the 4th message, and the 5th is all documentation.
 Asked to describe the latest text, the model described the end of the novel both
 times. That was one answer per step at temperature 0, so the switch was repeated
-with 5 or 14 independent answers per case, most of them at temperature 1.0.
+with 5 to 20 independent answers per case, most of them at temperature 1.0.
 Records: `results/qwen4_topic_switch.jsonl`.
 
 | last message | prompt tokens | right |
 |---|---:|---:|
 | 36k novel, then 16k docs | 60,752 | 5/5 |
 | 47k novel, then 16k docs, after three short turns | 72,203 | 5/5 (one also named the novel) |
+| **the same message, after three longer turns** | **100,148** | **6/20** (2 more mentioned the docs) |
+| **the same message, after three longer turns** | **127,140** | **5/20** (4 more mentioned the docs) |
 | **the same message, in the climb** | **191,818** | **0/5** |
 | 66k docs | 126,676 | 13/14 |
 | 66k docs, after a wrong answer was inserted | 126,699 | 12/14 |
 | 66k docs, in the climb (after its own wrong answer) | 257,820 | 13/14 |
 
-* **The miss at 192k comes with depth.** The same message with the same number of
-  turns before it was understood at 72k. The deep conversation also holds more of
-  the novel, and that was not separated from depth. Nothing between 72k and 192k
-  was tested, so the 128k setup is not cleared of this.
+* **The late switch is lost somewhere between 72k and 100k.** Same message, same
+  number of turns before it. 72k rests on 5 answers, so it is not proof of a safe
+  depth. 100k, 127k and 192k are too close to tell apart with these counts. Deeper
+  conversations also hold more of the novel, which was not separated from depth.
+* **Rewording did not fix it.** "Describe the latest text in one sentence", without
+  the question about shelf numbers, was right 3 of 5 times at 100k and 1 of 5 at
+  127k. One of the 20 answers at 127k refused the question.
 * **The miss at 258k was mostly a repeated mistake.** All four misses on the
   all-docs message repeat the model's previous answer, three of them at
   temperature 0. `serve.sh` defaults to 1.0.

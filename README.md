@@ -1,14 +1,14 @@
-# qwenrunner — Qwen4-35B-A3B at 256k on a 16 GB M1 Pro
+# qwenrunner — Qwen4-35B-A3B at 128k on a 16 GB M1 Pro
 
 A local inference stack for **this Mac: M1 Pro, 16 GB unified memory, 16-core
-GPU**. `./serve.sh` runs **Qwen4-35B-A3B with one 256k context** (Unsloth
+GPU**. `./serve.sh` runs **Qwen4-35B-A3B with one 128k context** (Unsloth
 UD-IQ1_M, llama.cpp on Metal) under a guard that kills the server before the
 Mac freezes.
 
 | | |
 |---|---|
-| **Qwen4-35B-A3B, 1 × 256k** | `./serve.sh` — the default, this section |
-| Qwen4-35B-A3B, 1 × 128k | `CTX=131072 NCMOE=16 ./serve.sh` — faster |
+| **Qwen4-35B-A3B, 1 × 128k** | `./serve.sh` — the default, this section |
+| Qwen4-35B-A3B, 1 × 256k | `CTX=262144 NCMOE=20 ./serve.sh` — slower |
 | Inkling 2 Mini, 2 × 64k | `./serve_inkling.sh` — [the previous default](#inkling-2-mini-64kslot-the-previous-default), below |
 | Qwen3.8-27B, 128k | [`qwen3.8-27b/`](qwen3.8-27b/README.md) — self-contained |
 
@@ -16,24 +16,28 @@ Run one at a time: each needs most of the 16 GB.
 
 ## Result
 
-One conversation grown to 257,820 tokens, with a number hidden in each of its
+One conversation grown to 126,820 tokens, with a number hidden in each of its
 five parts. Low Power Mode was **off**, on AC power (2026-12-25).
 
 | prompt tokens | prefill t/s | decode t/s | numbers recalled |
 |---:|---:|---:|---:|
-| 7,824 | 72 | 15.6 | 1/1 |
-| 63,814 | 63 | 11.1 | 2/2 |
-| 127,816 | 85 | 16.1 | 3/3 |
-| 191,818 | 57 | 12.5 | 4/4 |
-| 257,820 | 42 | 12.5 | **5/5** |
+| 7,824 | 52 | 12.6 | 1/1 |
+| 31,813 | 61 | 21.5 | 2/2 |
+| 63,816 | 82 | 22.7 | 3/3 |
+| 95,818 | 185 | 22.1 | 4/4 |
+| 126,820 | 177 | 21.0 | **5/5** |
 
-Each step reads only its new text. The whole climb took **75 minutes**, which is
-also about what a full 256k prompt costs from scratch. Wired memory peaked at
-11.2 GiB, swap did not grow, and the desktop's worst stall was 30 ms.
+Each step reads only its new text. The whole climb took 22 minutes; wired memory
+peaked at 12.4 GiB, swap did not grow, and the desktop's worst stall was 29 ms.
 
-**At 128k** (`CTX=131072 NCMOE=16`) the same kind of climb took 22 minutes and
-decoded at 21 t/s at full depth. Every layout tried is in
-[`RESULTS.md`](RESULTS.md).
+**Prefill speed varies.** For the first three steps macOS's own background work
+held about 4 GiB of wired memory; the jump to 185 t/s came when it let go. A
+quiet Mac is not enough by itself, though: a 29,806-token prompt right after a
+start read at 79 t/s. Plan on 60-120 t/s.
+
+**256k also works** (`CTX=262144 NCMOE=20`), more slowly: a climb to 257,820
+tokens recalled 5/5, but took 75 minutes, reading at 42-85 t/s and writing at
+11-16 t/s. Every layout tried is in [`RESULTS.md`](RESULTS.md).
 
 ## Install
 
@@ -59,9 +63,9 @@ done
 ## Serve
 
 ```bash
-./serve.sh                       # 1 x 256k, :8090 (default)
-CTX=131072 NCMOE=16 ./serve.sh   # 1 x 128k, faster
-NP=2 ./serve.sh                  # 2 slots sharing the 256k pool
+./serve.sh                       # 1 x 128k, :8090 (default)
+CTX=262144 NCMOE=20 ./serve.sh   # 1 x 256k, slower
+NP=2 ./serve.sh                  # 2 slots sharing the 128k pool
 ```
 
 OpenAI-compatible at `http://127.0.0.1:8090/v1`, model id `Qwen4-35B-A3B`; other
@@ -70,26 +74,27 @@ model ids are accepted too, so existing clients need no edit. The log is
 
 ## Caveats
 
-* **Deep in a conversation it can miss a change of subject near the end of a long
+* **From about 100k it usually misses a change of subject near the end of a long
   message.** One message held 47k tokens of a novel, then 16k of llama.cpp
-  documentation. Asked for the latest text at 192k, the model described the novel
-  in 5 of 5 answers; the same message at 72k was understood. Depths between the
-  two were not tested. When the whole message was documentation it was right 13
-  of 14 times, at 127k and at 258k alike. It found all five hidden numbers at 258k.
+  documentation. Asked for the latest text, the model named the documentation in
+  5 of 5 answers at 72k, 6 of 20 at 100k, 5 of 20 at 127k and 0 of 5 at 192k, so
+  this affects the last part of the 128k context too. Put new material in its own
+  message: when the whole message was documentation it was right 13 of 14 times,
+  at 127k and at 258k alike.
 * **One conversation at a time.** With one slot, any other request (another
   session, or a client asking for a chat title) evicts the conversation, and its
   next turn is read again from the start. `NP=2` fixes the single side request:
-  at 4.6k tokens the next turn took 2.2 s instead of about a minute (measured
-  at 128k). `NP=2` has not been tested at depth; it uses about 0.1-0.3 GiB more.
+  at 4.6k tokens the next turn took 2.2 s instead of about a minute. `NP=2` has
+  not been tested at depth; it uses about 0.1-0.3 GiB more.
 * **The tumwater replay was not run on this model.** The switch from Inkling
   rests on the long-context runs above, not on a replay comparison.
 * **Not measured with Low Power Mode on.** Expect lower speeds.
-* **The guard can still stop it.** macOS wired up to 4.6 GiB for itself during the
-  128k tests, but only 1.5-2.2 GiB during the 256k run. A 4.6 GiB spike would land
-  at about the guard's 13 GiB limit and has not been tested at 256k.
-* **It reads a lot from the SSD:** 1.3 TB over the 75-minute climb, because the
-  experts kept out of Metal do not all fit in the file cache. These are reads, not
-  writes.
+* **The guard can still stop it** if macOS wires more than about 5 GiB for itself.
+  The most seen here was 4.6 GiB. At 256k, 4.6 GiB would already land at about the
+  guard's 13 GiB limit, and has not been tested.
+* **It reads a lot from the SSD,** because the experts kept out of Metal do not all
+  fit in the file cache: 240 GB over one 21-minute run to 127k, 1.3 TB over the
+  climb to 258k. These are reads, not writes.
 * **IQ1_M is a very small quant.** Unsloth reports 93.4 % accuracy against 95.3 %
   at full precision, and tool calling 3 points below UD-Q8_K_XL. Neither was
   measured here; the tool-call checks in `scripts/toolcall_smoke.py` pass.
