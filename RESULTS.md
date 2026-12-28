@@ -1,10 +1,57 @@
+## Default is oMLX with Splash M1 (2026-12-28)
+
+Engines compared on one recorded 28-turn coding session (`clean` in
+`data/tumwater_replay.json`, 8.5k to 58.7k tokens), one request at a time, up to
+256 output tokens a turn, temperature 1.0, 128k context, 4-bit KV, under
+`mac_guard.py`. Same UD-IQ1_M weights except where noted. One run per row, so
+small differences mean little. Script: `scripts/agent_session_bench.py`.
+
+| engine | total | first wait | later wait p50 / max | read t/s | write t/s | wired peak MiB | free min | swap MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| llama.cpp b13710, `-ncmoe 16` | 1166 s | 93 s | 23.2 / 64.3 s | 71 | 16.5 | 10560 | 17 % | 0 |
+| Splash M1 1.9.2 alone, 10 GB | 233 s | 17 s | 3.6 / 9.3 s | 451 | 57.3 | 11810 | 11 % | 0 |
+| oMLX 0.8.9 + Splash, 10.74 GiB | 228 s | 17 s | 3.7 / 9.4 s | 448 | 55.6 | 11717 | 12 % | 0 |
+| oMLX + Splash, 9 GB, one slot | 254 s | 18 s | 3.8 / 9.5 s | 426 | 50.6 | 11642 | 8 % | 447 |
+| **oMLX + Splash, 9 GB, two slots** (default) | **253 s** | 18 s | 3.8 / 9.8 s | 432 | 51.1 | 10852 | 18 % | 0 |
+
+The first six turns only, for the slower arms: llama.cpp 304 s, Splash 67 s,
+oMLX's own engine with its 2-bit oQ2h quant 215 s (7 % free memory), llama.cpp
+with the DFlash2 draft 410 s. llama.cpp with MTP was killed by the guard on turn
+6, at 1028 MiB of swap growth.
+
+Splash always drafts with DFlash2 and has no documented switch to turn it off, so
+the write speeds include speculative decoding; llama.cpp's do not.
+
+**Depth, 9 GB, one slot:** a climb to 126,215 tokens recalled 8 of 8 codes,
+reading at 454-511 t/s. Wired peak 11,116 MiB, 16 % free, no swap growth.
+
+**Overlap, two slots:**
+
+| case | started after | write t/s |
+|---|---:|---:|
+| 58.7k conversation alone, cached | 0.8 s | 49.0 |
+| the same, with a short request sent 2 s in | 0.5 s | 37.4 |
+| that short request | 9.6 s | 52.1 |
+| a new 58.3k conversation beside the first | 121.7 s | 37.4 |
+| both again, both cached | 0.8 s and 4.1 s | 41.6 and 38.8 |
+
+No guard stop; wired peak 11,060 MiB, 14 % free, no swap growth.
+
+**Change of subject at 100k** (the test described below): 9 of 20 answers named
+the documentation, 9 the novel and 2 both, against 6 of 20 right on llama.cpp.
+Sorted by keyword. The 127k half was interrupted before it gave an answer.
+
+**The 128k limit.** oMLX sizes Splash as if every expert had to be in memory,
+decides 128k cannot fit, and starts it without `--max-context`; Splash then opens
+a 1024K context. The launcher `scripts/omlx_setup.py` writes puts the limit back.
+
 ## Default is back to 1 × 128k (2026-12-27)
 
 `serve.sh` again starts `-c 131072 -ncmoe 16`, the layout measured under "1 ×
 128k" below. It decodes at about 21 t/s at full depth against 12.5 t/s for 256k,
 and reads faster. It does not avoid the late subject-change miss described in the
-next section, which starts below 128k. 256k stays available as
-`CTX=262144 NCMOE=20 ./serve.sh`.
+next section, which starts below 128k. 256k was `CTX=262144 NCMOE=20 ./serve.sh`
+in that version of the script (commit `7c30cb8`).
 
 ## Qwen4-35B-A3B at 1 × 256k (2026-12-26)
 

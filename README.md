@@ -1,105 +1,110 @@
 # qwenrunner — Qwen4-35B-A3B at 128k on a 16 GB M1 Pro
 
 A local inference stack for **this Mac: M1 Pro, 16 GB unified memory, 16-core
-GPU**. `./serve.sh` runs **Qwen4-35B-A3B with one 128k context** (Unsloth
-UD-IQ1_M, llama.cpp on Metal) under a guard that kills the server before the
-Mac freezes.
+GPU**. `./serve.sh` runs **Qwen4-35B-A3B with a 128k context limit** (Unsloth
+UD-IQ1_M) on **oMLX with Splash M1 as its engine**, under a guard that kills the
+server before the Mac freezes.
 
 | | |
 |---|---|
-| **Qwen4-35B-A3B, 1 × 128k** | `./serve.sh` — the default, this section |
-| Qwen4-35B-A3B, 1 × 256k | `CTX=262144 NCMOE=20 ./serve.sh` — slower |
-| Inkling 2 Mini, 2 × 64k | `./serve_inkling.sh` — [the previous default](#inkling-2-mini-64kslot-the-previous-default), below |
+| **Qwen4-35B-A3B, 128k, two requests at once** | `./serve.sh` — the default, this section |
+| Inkling 2 Mini, 2 × 64k | `./serve_inkling.sh` — [an earlier default](#inkling-2-mini-64kslot-an-earlier-default), below |
 | Qwen3.8-27B, 128k | [`qwen3.8-27b/`](qwen3.8-27b/README.md) — self-contained |
 
-Run one at a time: each needs most of the 16 GB.
+Run one at a time: each needs most of the 16 GB. The llama.cpp setup that was the
+default until 2026-12-28 is `serve.sh` at commit `7c30cb8`.
 
 ## Result
 
-One conversation grown to 126,820 tokens, with a number hidden in each of its
-five parts. Low Power Mode was **off**, on AC power (2026-12-25).
+One recorded 28-turn coding session, 8.5k to 58.7k tokens, replayed turn by turn
+with the same weights. One run each, Low Power Mode recorded as **off**
+(2026-12-27 and 28).
 
-| prompt tokens | prefill t/s | decode t/s | numbers recalled |
-|---:|---:|---:|---:|
-| 7,824 | 52 | 12.6 | 1/1 |
-| 31,813 | 61 | 21.5 | 2/2 |
-| 63,816 | 82 | 22.7 | 3/3 |
-| 95,818 | 185 | 22.1 | 4/4 |
-| 126,820 | 177 | 21.0 | **5/5** |
+| | llama.cpp, before | oMLX + Splash, 9 GB, two slots |
+|---|---:|---:|
+| whole session | 1166 s | **253 s** |
+| first reply starts after | 93 s | 18 s |
+| later replies, typical / longest | 23 / 64 s | 3.8 / 9.8 s |
+| reading / writing, tokens/s | 71 / 16.5 | 432 / 51 |
+| peak wired memory | 10.3 GiB | 10.6 GiB |
+| free memory, lowest | 17 % | 18 % |
 
-Each step reads only its new text. The whole climb took 22 minutes; wired memory
-peaked at 12.4 GiB, swap did not grow, and the desktop's worst stall was 29 ms.
-
-**Prefill speed varies.** For the first three steps macOS's own background work
-held about 4 GiB of wired memory; the jump to 185 t/s came when it let go. A
-quiet Mac is not enough by itself, though: a 29,806-token prompt right after a
-start read at 79 t/s. Plan on 60-120 t/s.
-
-**256k also works** (`CTX=262144 NCMOE=20`), more slowly: a climb to 257,820
-tokens recalled 5/5, but took 75 minutes, reading at 42-85 t/s and writing at
-11-16 t/s. Every layout tried is in [`RESULTS.md`](RESULTS.md).
+A conversation grown to 126,215 tokens (one slot, 9 GB) recalled 8 of 8 hidden
+numbers, reading at 454-511 tokens/s. Every run is in [`RESULTS.md`](RESULTS.md).
 
 ## Install
 
-llama.cpp's official release (17 MB); Homebrew's 1.2.0 was not tested with these
-flags:
+1. [oMLX](https://github.com/jundot/omlx) 0.8.9, in `/Applications`.
+2. Splash M1 1.9.2, a community port for M1 and M2 (139 MB). It is not signed by
+   an identified developer, and its author tested the release only on a 64 GB
+   M1 Max:
 
 ```bash
-mkdir -p ~/opt/llama-cpp-b13710 && cd ~/opt/llama-cpp-b13710
-curl -LO https://github.com/ggml-org/llama.cpp/releases/download/b13710/llama-b13710-bin-macos-arm64.tar.gz
-shasum -a 256 *.tar.gz   # b7230e12bf630c17c6a152aed77c5c9f9e2e154203013c0e54d5c1be7febb55d
-tar xzf llama-b13710-bin-macos-arm64.tar.gz
+mkdir -p ~/opt/splash-m1-1.9.2 && cd ~/opt/splash-m1-1.9.2
+curl -L -o splash.tar.gz https://github.com/paperniuk/splash/releases/download/1.9.2-m1/splash-1.9.2-m1-arm64-macos26.tar.gz
+shasum -a 256 splash.tar.gz   # 401fc65fe77ebbd6a0c5cc69880ac3e780db6b1c3400fe9a044b7884f4998ee6
+tar xzf splash.tar.gz
 ```
 
-Weights (22.3 GB, two files), from the root of this checkout:
+3. Weights (22.3 GB, two files) and the draft model (0.8 GB), from the root of
+   this checkout:
 
 ```bash
-mkdir -p models/Qwen4-35B-A3B-UD-IQ1_M && cd models/Qwen4-35B-A3B-UD-IQ1_M
+mkdir -p models/Qwen4-35B-A3B-UD-IQ1_M models/Qwen4-35B-A3B-DFlash2
 for i in 1 2; do
-  curl -L --retry 5 -C - -O "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-0000$i-of-00002.gguf"
+  curl -L --retry 5 -C - --output-dir models/Qwen4-35B-A3B-UD-IQ1_M -O "https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF/resolve/main/UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-0000$i-of-00002.gguf"
 done
+for f in config.json model.safetensors; do
+  curl -L --retry 5 -C - --output-dir models/Qwen4-35B-A3B-DFlash2 -O "https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2/resolve/main/$f"
+done
+```
+
+4. With oMLX stopped, merge the settings into its config, `~/.omlx`. This backs up
+   the two files it changes and keeps the API key:
+
+```bash
+python3 scripts/omlx_setup.py
 ```
 
 ## Serve
 
 ```bash
-./serve.sh                       # 1 x 128k, :8090 (default)
-CTX=262144 NCMOE=20 ./serve.sh   # 1 x 256k, slower
-NP=2 ./serve.sh                  # 2 slots sharing the 128k pool
+./serve.sh
 ```
 
-OpenAI-compatible at `http://127.0.0.1:8090/v1`, model id `Qwen4-35B-A3B`; other
-model ids are accepted too, so existing clients need no edit. The log is
-`logs/llama.8090.log`. All settings are listed at the top of `serve.sh`.
+OpenAI-compatible at `http://127.0.0.1:8090/v1`. Clients need the model id
+`Qwen4-35B-A3B` exactly and the oMLX API key; unlike llama.cpp, oMLX rejects other
+model ids. The log is `logs/omlx.8090.log`, and Splash's own logs are in
+`~/.omlx/logs/splash/`. The model unloads after 10 idle minutes and takes about 5
+seconds to load again.
+
+Start oMLX this way, not from its app, which does not run the memory guard. To
+change a setting, rerun `scripts/omlx_setup.py`; `--help` lists them.
 
 ## Caveats
 
-* **From about 100k it usually misses a change of subject near the end of a long
-  message.** One message held 47k tokens of a novel, then 16k of llama.cpp
-  documentation. Asked for the latest text, the model named the documentation in
-  5 of 5 answers at 72k, 6 of 20 at 100k, 5 of 20 at 127k and 0 of 5 at 192k, so
-  this affects the last part of the 128k context too. Put new material in its own
-  message: when the whole message was documentation it was right 13 of 14 times,
-  at 127k and at 258k alike.
-* **One conversation at a time.** With one slot, any other request (another
-  session, or a client asking for a chat title) evicts the conversation, and its
-  next turn is read again from the start. `NP=2` fixes the single side request:
-  at 4.6k tokens the next turn took 2.2 s instead of about a minute. `NP=2` has
-  not been tested at depth; it uses about 0.1-0.3 GiB more.
-* **The tumwater replay was not run on this model.** The switch from Inkling
-  rests on the long-context runs above, not on a replay comparison.
+* **From about 100k it often misses a change of subject near the end of a long
+  message.** After 47k tokens of a novel and then 16k of documentation in one
+  message, 9 of 20 answers named the documentation as the latest text at 100k
+  (llama.cpp: 6 of 20). Not tested at 127k on Splash; llama.cpp got 5 of 20
+  there. Put new material in its own message.
+* **Two slots help less than the name suggests.** A short request sent while a
+  long reply was being written waited 9.6 s, until that reply was nearly done. The
+  long conversation stayed cached, which one slot was not tested for.
+* **Two conversations near 128k at once were not tested.** Two of 58k were: no
+  guard stop, 14 % free memory, but the new one took 122 s to start.
+* **Memory use varies between runs.** With one slot at 9 GB the same session once
+  fell to 8 % free memory with 447 MiB of swap growth.
+* **It reads a lot from the SSD,** because about half the experts do not fit in
+  memory: 294 GB over the 28-turn session. These are reads, not writes. Cached
+  prompts are written to the SSD too, up to 16 GB kept across restarts.
+* **256k was not tested** on Splash.
 * **Not measured with Low Power Mode on.** Expect lower speeds.
-* **The guard can still stop it** if macOS wires more than about 5 GiB for itself.
-  The most seen here was 4.6 GiB. At 256k, 4.6 GiB would already land at about the
-  guard's 13 GiB limit, and has not been tested.
-* **It reads a lot from the SSD,** because the experts kept out of Metal do not all
-  fit in the file cache: 240 GB over one 21-minute run to 127k, 1.3 TB over the
-  climb to 258k. These are reads, not writes.
 * **IQ1_M is a very small quant.** Unsloth reports 93.4 % accuracy against 95.3 %
   at full precision, and tool calling 3 points below UD-Q8_K_XL. Neither was
   measured here; the tool-call checks in `scripts/toolcall_smoke.py` pass.
 
-# Inkling 2 Mini, 64k/slot (the previous default)
+# Inkling 2 Mini, 64k/slot (an earlier default)
 
 The branch default until 2026-12-25, now started with `./serve_inkling.sh`. In
 the rest of this file, "default" means that script's default.
